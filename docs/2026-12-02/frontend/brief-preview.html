@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ProCat · 视觉规范</title>
+<style>
+:root{--bg:#FFFFFF;--surface:#F8FAFC;--ink:#0F172A;--muted:#64748B;--accent:#3B82F6;--hover:#2563EB;--line:#0F172A14}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 1rem/1.6 system-ui,"Microsoft YaHei UI","PingFang SC",sans-serif}
+main{max-width:1200px;margin:auto;padding:24px}
+header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:16px}
+h1,h2,h3,p{margin:0}
+h1{font-size:2rem;font-weight:600}
+h2{font-size:1.1rem;margin-bottom:16px;font-weight:600}
+section{margin-top:48px}
+a{color:var(--hover)}
+.swatches{display:grid;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:16px}
+.swatch{margin:0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.sample{height:80px;background:var(--swatch)}
+figcaption,.example{padding:16px}
+figcaption code{display:block;color:var(--muted)}
+.display{font-size:2rem;font-weight:600;line-height:1.2}
+.specimen p+p{margin-top:16px}
+code,.mono{font:400 .875rem/1.6 ui-monospace,Consolas,monospace}
+.ruler{display:grid;gap:16px}
+.ruler span{display:inline-block;background:var(--accent);min-height:8px;margin-right:16px;border-radius:2px}
+.components{display:flex;align-items:start;gap:24px;flex-wrap:wrap}
+button,input{font:inherit}
+button{min-height:44px;padding:6px 16px;border:1px solid var(--accent);background:var(--accent);color:var(--ink);border-radius:8px;cursor:pointer;font-weight:600}
+button:hover{background:var(--bg);border-color:var(--hover)}
+.example{border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+label{display:grid;gap:8px;font-size:.875rem}
+input{max-width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:6px 12px}
+:focus-visible{outline:2px solid var(--hover);outline-offset:3px}
+</style>
+<main>
+<header><h1>ProCat · 视觉规范</h1><a href="prototype.html">打开交互原型 →</a></header>
+<section><h2>色板</h2><div class="swatches">
+<figure class="swatch"><div class="sample" style="--swatch:var(--bg)"></div><figcaption>背景<code>#FFFFFF</code></figcaption></figure>
+<figure class="swatch"><div class="sample" style="--swatch:var(--surface)"></div><figcaption>浅色表面<code>#F8FAFC</code></figcaption></figure>
+<figure class="swatch"><div class="sample" style="--swatch:var(--ink)"></div><figcaption>主文字<code>#0F172A</code></figcaption></figure>
+<figure class="swatch"><div class="sample" style="--swatch:var(--muted)"></div><figcaption>次要文字<code>#64748B</code></figcaption></figure>
+<figure class="swatch"><div class="sample" style="--swatch:var(--accent)"></div><figcaption>强调色<code>#3B82F6</code></figcaption></figure>
+<figure class="swatch"><div class="sample" style="--swatch:var(--hover)"></div><figcaption>强调悬停<code>#2563EB</code></figcaption></figure>
+</div></section>
+<section class="specimen"><h2>字体</h2><p class="display">今天的任务与资料</p><p>用清晰的标题和期限快速扫读。The quick brown fox jumps over the lazy dog.</p><p class="mono">2026-12-02 /api/v1/tasks</p></section>
+<section><h2>间距</h2><div class="ruler"><div><span style="width:48px"></span>48 px · 区块间距</div><div><span style="width:24px"></span>24 px · 页面内边距</div><div><span style="width:16px"></span>16 px · 紧凑内容内边距</div></div></section>
+<section><h2>组件</h2><div class="components"><button type="button">新建任务</button><div class="example"><h3>接口设计</h3><p>Markdown 笔记 · 工作台 SDK</p></div><label>任务标题<input placeholder="输入任务名称"></label></div></section>
+</main>
+<script>
+const button = document.querySelector('button');
+button.addEventListener('click',()=>{const input=document.querySelector('input');input.focus();});
+</script>
+</html>

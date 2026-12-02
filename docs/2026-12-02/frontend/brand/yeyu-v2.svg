@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>页隅彩色标志概念</title>
+  <path fill="#26344D" d="M52 23h101l68 68v114a21 21 0 0 1-21 21H52a21 21 0 0 1-21-21V44a21 21 0 0 1 21-21Z"/>
+  <path fill="#365D99" d="M68 49h81v48H57V60a11 11 0 0 1 11-11Z"/>
+  <path fill="#F6B55D" d="M149 23h4l68 68v7h-50a22 22 0 0 1-22-22Z"/>
+  <path fill="#ED7274" d="M57 112h55a10 10 0 0 1 10 10v31H57Z"/>
+  <path fill="#79D3B3" d="M137 112h58v77a11 11 0 0 1-11 11h-47Z"/>
+  <path fill="#D6E5F6" d="M57 168h65v32H68a11 11 0 0 1-11-11Z"/>
+  <path fill="#377D76" d="m137 170 58-34v27l-58 34Z"/>
+</svg>

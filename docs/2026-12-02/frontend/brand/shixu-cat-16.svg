@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>ProCat 浏览器图标</title>
+  <path fill="#28366E" d="M18 102 23 23Q24 13 34 18l55 31q45-11 79 4l43-35q10-8 12 6l7 79q23 27 14 59-12 47-99 49Q13 210 13 143q0-23 5-41Z"/>
+  <path fill="#798FD5" d="m37 47 34 19-34 17Zm151 19 21-21 4 45Z"/>
+  <circle cx="163" cy="112" r="11" fill="#F0F4FF"/>
+  <path fill="#FF805B" d="m174 136 73 16-15 72-73-16Z"/>
+</svg>
