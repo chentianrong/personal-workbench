@@ -112,24 +112,30 @@ class Storage:
         finally:
             pending.unlink(missing_ok=True)
 
+    def metadata(self):
+        try:
+            marker = json.loads(self.marker.read_text(encoding="utf-8"))
+            workspace_id = marker["id"]
+            state = marker["state"]
+            if not isinstance(workspace_id, str) or (state != "restoring" and str(UUID(workspace_id)) != workspace_id):
+                raise ValueError
+            if marker["format_version"] != FORMAT_VERSION:
+                raise incompatible()
+        except (ValueError, KeyError, TypeError) as exc:
+            raise WorkbenchError("storage_corrupt", "Invalid workspace metadata.") from exc
+        if state not in ("ready", "initializing", "restoring") or (
+            state == "ready" and not self.database.is_file()
+        ):
+            raise WorkbenchError("storage_corrupt", "Workspace is missing required data.")
+        return workspace_id, state
+
     def initialize(self):
         self.root.mkdir(parents=True, exist_ok=True)
         with self.lock():
             if self.marker.exists():
-                try:
-                    marker = json.loads(self.marker.read_text(encoding="utf-8"))
-                    workspace_id = marker["id"]
-                    if not isinstance(workspace_id, str):
-                        raise ValueError
-                    if marker["format_version"] != FORMAT_VERSION:
-                        raise incompatible()
-                    state = marker["state"]
-                except (ValueError, KeyError, TypeError) as exc:
-                    raise WorkbenchError("storage_corrupt", "Invalid workspace metadata.") from exc
+                workspace_id, state = self.metadata()
                 if state == "restoring":
                     raise ConflictError("workspace_not_ready", "Restored workspace is not ready.")
-                if state not in ("ready", "initializing") or (state == "ready" and not self.database.is_file()):
-                    raise WorkbenchError("storage_corrupt", "Workspace is missing required data.")
             else:
                 if self.database.exists():
                     raise WorkbenchError("storage_corrupt", "Workspace metadata is missing.")

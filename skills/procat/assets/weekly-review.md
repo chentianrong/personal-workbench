@@ -1,15 +1,16 @@
-# ProCat 周回顾｜$start 至 $end
+# ProCat 周回顾｜2026-11-30 至 2026-12-06
 
-工作台时区 $timezone（进行中和逾期状态截至 $today）
+- 工作台时区：Asia/Shanghai
+- 统计日期：2026-12-03
 
 ## 进行中
 
-$in_progress
+- 调研 Transformer（截止 2026-12-05）
 
 ## 已逾期
 
-$overdue
+无
 
 ## 本周完成
 
-$completed
+- 整理文献清单（完成 2026-12-02）

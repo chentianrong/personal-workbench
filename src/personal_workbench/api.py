@@ -3,6 +3,7 @@ import re
 import shutil
 from datetime import date
 from importlib.resources import files
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryFile, TemporaryDirectory
 from time import perf_counter
@@ -166,8 +167,9 @@ def error_for(exc):
 
 
 class LocalRequests:
-    def __init__(self, app, port):
+    def __init__(self, app, port, workspace_id):
         self.app = app
+        self.workspace_id = workspace_id
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         if port == 80:
             self.hosts.update(("localhost", "127.0.0.1"))
@@ -183,7 +185,14 @@ class LocalRequests:
         start = perf_counter()
         status = 500
         received = 0
-        limit = self.limit(scope["path"], method)
+        path = scope["path"]
+        bound = path.startswith("/api/v1/workspaces/")
+        matched = True
+        if bound:
+            target, separator, operation = path.removeprefix("/api/v1/workspaces/").partition("/")
+            matched = target == self.workspace_id and bool(separator)
+            path = "/api/v1/" + operation
+        limit = self.limit(path, method)
 
         async def receive_limited():
             nonlocal received
@@ -206,11 +215,17 @@ class LocalRequests:
                 response = error_for(WorkbenchError("invalid_origin", "Only local same-origin requests are accepted.", 403))
             elif method not in ("GET", "HEAD", "OPTIONS") and headers.getlist("x-workbench-request") != ["1"]:
                 response = error_for(WorkbenchError("request_header_required", "Send X-Workbench-Request: 1.", 403))
+            elif not matched:
+                response = error_for(WorkbenchError(
+                    "workspace_mismatch", "The service belongs to a different workspace.", 409,
+                ))
             elif limit is not None and headers.get("content-length", "").isdigit() and (
                 len(headers["content-length"]) > 20 or int(headers["content-length"]) > limit
             ):
                 response = error_for(UploadTooLarge())
             else:
+                if bound:
+                    scope = {**scope, "path": path, "raw_path": path.encode("utf-8")}
                 return await self.app(scope, receive_limited, record)
             await response(scope, receive, record)
         finally:
@@ -268,9 +283,9 @@ async def from_upload(request, callback):
 
 
 def create_app(wb: Workbench, *, port: int = 8765) -> FastAPI:
-    app = FastAPI(title="ProCat", version="0.1.0", docs_url=None, redoc_url=None,
+    app = FastAPI(title="ProCat", version=version("personal-workbench"), docs_url=None, redoc_url=None,
                   openapi_url="/api/v1/openapi.json")
-    app.add_middleware(LocalRequests, port=port)
+    app.add_middleware(LocalRequests, port=port, workspace_id=wb.id)
     router = APIRouter(prefix="/api/v1")
     assets = files("personal_workbench").joinpath("static")
 
@@ -301,6 +316,10 @@ def create_app(wb: Workbench, *, port: int = 8765) -> FastAPI:
     @router.get("/health")
     def health():
         return {"status": "ready"}
+
+    @router.get("/workspace")
+    def workspace():
+        return {"id": wb.id, "data_dir": str(wb.data_dir)}
 
     @router.get("/settings", response_model=Settings)
     def settings(response: Response):

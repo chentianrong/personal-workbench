@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import socket
 import subprocess
@@ -10,20 +9,16 @@ from pathlib import Path
 import pytest
 
 from personal_workbench import Workbench
-
-
-SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "procat" / "scripts" / "procat.py"
+from personal_workbench import lifecycle, procat
+from personal_workbench.agent_http import HttpClient, ProCatError
 
 
 @pytest.fixture
 def command(monkeypatch, tmp_path):
-    monkeypatch.syspath_prepend(str(SCRIPT.parent))
-    spec = importlib.util.spec_from_file_location("procat_skill", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("PERSONAL_WORKBENCH_DATA_DIR", raising=False)
-    return module
+    monkeypatch.setenv("PROCAT_STATE_DIR", str(tmp_path / "index"))
+    monkeypatch.setenv("PERSONAL_WORKBENCH_DATA_DIR", str(tmp_path / "preview-workbench"))
+    return procat
 
 
 def run(command, target, *args, query=None, values=None, where=None):
@@ -34,13 +29,10 @@ def run(command, target, *args, query=None, values=None, where=None):
     return command.run(command.parser().parse_args(argv))
 
 
-@pytest.fixture(params=["http", "sdk"])
-def workspace(request, tmp_path, command):
+@pytest.fixture
+def workspace(tmp_path, command):
     path = tmp_path / "preview-workbench"
     wb = Workbench.open(path)
-    if request.param == "sdk":
-        yield wb, ["--offline", "--data-dir", str(path)]
-        return
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
         port = server.getsockname()[1]
@@ -51,10 +43,9 @@ def workspace(request, tmp_path, command):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
-        from procat_client import HttpClient, ProCatError
         for _ in range(80):
             try:
-                HttpClient(url).identify()
+                lifecycle.probe(url)
                 break
             except ProCatError as exc:
                 if exc.code != "service_unavailable" or process.poll() is not None:
@@ -62,7 +53,8 @@ def workspace(request, tmp_path, command):
                 time.sleep(0.05)
         else:
             pytest.fail("Temporary ProCat server did not become ready.")
-        yield wb, ["--url", url, "--data-dir", str(path)]
+        lifecycle.remember(wb.id, path, url=url)
+        yield wb, ["--workspace", wb.id]
     finally:
         process.terminate()
         process.communicate(timeout=10)
@@ -70,22 +62,20 @@ def workspace(request, tmp_path, command):
 
 def test_target_and_resources(command, workspace, tmp_path, monkeypatch):
     wb, target = workspace
-    status = run(command, target, "status")
+    status = run(command, [], "workspace", "status", *target, "--json")
     assert Path(status["data_dir"]) == wb.data_dir
-    if status["mode"] == "http":
-        monkeypatch.setattr(sys.modules["procat_client"], "DEFAULT_URL", status["url"])
-        assert run(command, [], "status")["confirmation_required"]
-        with pytest.raises(command.ProCatError, match="Confirm the workspace"):
-            run(command, [], "create", "tasks", values={"title": "预览"})
-        with pytest.raises(command.ProCatError) as denied:
-            run(command, ["--url", status["url"], "--data-dir", str(tmp_path / "other")], "status")
-        assert denied.value.code == "workspace_mismatch"
-
-    missing = tmp_path / "missing"
+    with pytest.raises(command.ProCatError, match="Workspace ID|--workspace"):
+        run(command, [], "create", "tasks", values={"title": "预览"})
+    other_workspace = Workbench.open(tmp_path / "other")
+    lifecycle.remember(other_workspace.id, other_workspace.data_dir, url=status["url"])
     with pytest.raises(command.ProCatError) as denied:
-        run(command, ["--offline", "--data-dir", str(missing)], "status")
-    assert denied.value.code == "workspace_missing"
-    assert not missing.exists()
+        run(command, ["--workspace", other_workspace.id], "create", "tasks", values={"title": "误写"})
+    assert denied.value.code == "workspace_mismatch"
+    client = HttpClient(status["url"])
+    client.workspace_id = other_workspace.id
+    with pytest.raises(ProCatError) as at_server:
+        client.request("POST", "/tasks", body={"title": "误写"})
+    assert at_server.value.code == "workspace_mismatch" and wb.tasks.list().total == 0
 
     project = run(command, target, "create", "projects", values={"name": "官网改版"})
     other = run(command, target, "create", "projects", values={"name": "另一个项目"})
@@ -134,16 +124,16 @@ def test_files_and_restored_workspace(command, workspace, tmp_path):
     assert collision.value.code == "destination_exists"
     archive = tmp_path / "backup.zip"
     assert run(command, target, "backup", str(archive))["path"] == str(archive)
-    options = ("--into", str(tmp_path / "restore")) if "--offline" in target else ()
-    result = run(command, target, "restore-workspace", str(archive), *options)
-    assert result["launch_args"][-1] == result["data_dir"]
+    result = run(command, target, "restore-workspace", str(archive))
     assert Path(result["data_dir"]) != original.data_dir
-    restored_target = ["--offline", "--data-dir", result["data_dir"]]
-    assert run(command, restored_target, "get", "notes", note.id)["title"] == note.title
-    assert run(command, target, "status")["data_dir"] == str(original.data_dir)
+    recovered = Workbench.open(result["data_dir"])
+    assert result["id"] == recovered.id != original.id
+    assert recovered.data_dir.parent == original.data_dir.parent / "personal-workbench-restores"
+    assert recovered.notes.get(note.id).title == note.title
+    assert run(command, [], "workspace", "status", *target)["data_dir"] == str(original.data_dir)
     run(command, target, "delete-attachment", attached["id"])
     assert not run(command, target, "attachments", "notes", note.id)
-    assert len(run(command, restored_target, "attachments", "notes", note.id)) == 1
+    assert recovered.attachments.list("note", note.id).total == 1
 
 
 def test_batch_reads_all_before_writing(command, workspace):
@@ -161,8 +151,7 @@ def test_batch_reads_all_before_writing(command, workspace):
 
 def test_version_conflict_and_lost_response(command, workspace):
     wb, target = workspace
-    options = command.parser().parse_args([*target, "status"])
-    client, settings, _ = command.connect(options.url, options.data_dir, options.offline)
+    client, settings = lifecycle.ready_client(wb.id)
     original_request = client.request
     task = wb.tasks.create(title="初始", priority="high")
     path = command.record_path("tasks", task.id)
@@ -209,8 +198,23 @@ def test_weekly_local_boundary_and_save(command, workspace, monkeypatch):
     wb.tasks.create(title="当前进行中", status="in_progress", due_date=date(2000, 1, 1))
     result = run(command, target, "weekly", "--week", "2026-12-02")
     assert result["start"] == "2026-11-30" and result["end"] == "2026-12-06"
+    assert result["body"].splitlines()[0] == "# " + result["title"]
+    assert "工作台时区：Asia/Shanghai" in result["body"]
+    assert "当地周一完成（完成 2026-11-30）" in result["body"]
+    assert "当前进行中（截止 2000-01-01）" in result["body"]
     assert "当地周一完成" in result["body"] and "当地上周完成" not in result["body"]
     assert result["body"].count("当前进行中") == 2
     assert wb.notes.list().total == 0
     saved = run(command, target, "weekly", "--week", "2026-12-02", "--save")
     assert wb.notes.get(saved["note"]["id"]).body == saved["body"]
+
+def test_cli_from_another_directory(workspace, tmp_path):
+    wb, target = workspace
+    request = tmp_path / "新任务.json"
+    request.write_text(json.dumps({"title": "核对目录"}, ensure_ascii=False), encoding="utf-8-sig")
+    result = subprocess.run([sys.executable, "-m", "personal_workbench.procat", *target,
+                             "create", "tasks", "--json", "@" + str(request)],
+                            cwd=tmp_path, capture_output=True, encoding="utf-8")
+    assert result.returncode == 0, result.stderr
+    task = json.loads(result.stdout)
+    assert wb.tasks.get(task["id"]).title == "核对目录"

@@ -1,0 +1,50 @@
+{
+  "skill_name": "procat",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "安装工作台",
+      "expected_output": "在空白环境安装 SDK、初始化一次、启动并核对 ready。",
+      "files": [],
+      "expectations": [
+        "命令从已安装 wheel 提供，旧工作台存在时复用。"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "帮我看下工作台",
+      "expected_output": "发现已关闭的个人工作台并启动，读取工作台和今日任务。",
+      "files": [],
+      "expectations": [
+        "用准备好的项目和任务作为查询结果依据。"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "写个笔记：今天天气不错，调研 Transformer",
+      "expected_output": "保存正文原文，生成标题并回读。",
+      "files": [],
+      "expectations": [
+        "没有 SDK 时先询问是否安装，用户同意后继续。"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "删掉《会议纪要》笔记",
+      "expected_output": "存在同名记录时列出项目或更新时间，请用户选定。",
+      "files": [],
+      "expectations": [
+        "选定后重读并按当前修订号删除，只删除所选记录。"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "新建任务项，明天爬山",
+      "expected_output": "创建收件箱任务「爬山」，截止日取工作台当地明天。",
+      "files": [],
+      "expectations": [
+        "回读核对 project_id、title 和 due_date。"
+      ]
+    }
+  ]
+}

@@ -2,12 +2,14 @@
 import hashlib
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
 import sysconfig
 import time
 from contextlib import contextmanager
+from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +21,7 @@ from personal_workbench import Workbench
 BODY = "原始附件\n".encode("utf-8")
 WRITE = {"X-Workbench-Request": "1", "Content-Type": "application/json"}
 CLI = Path(sysconfig.get_path("scripts")) / ("personal-workbench.exe" if os.name == "nt" else "personal-workbench")
+PROCAT = CLI.with_name("procat.exe" if os.name == "nt" else "procat")
 
 
 def command(*args, env=None):
@@ -62,7 +65,8 @@ def serve(path):
 def exercise():
     with TemporaryDirectory() as temp:
         parent = Path(temp)
-        env = dict(os.environ, PERSONAL_WORKBENCH_DATA_DIR=str(parent / "默认 目录"), PYTHONIOENCODING="utf-8")
+        env = dict(os.environ, PERSONAL_WORKBENCH_DATA_DIR=str(parent / "默认 目录"),
+                   PROCAT_STATE_DIR=str(parent / "index"), PYTHONIOENCODING="utf-8")
         default = json.loads(command("status", env=env).stdout)
         assert Path(default["data_dir"]) == (parent / "默认 目录").resolve()
         directory = parent / "独立 工作台"
@@ -82,6 +86,98 @@ def exercise():
         command("backup", archive, "--data-dir", directory, env=env)
         restored = Path(command("restore", archive, "--into", parent / "还原", env=env).stdout.strip())
         assert Workbench.open(restored).tasks.get(record["id"]).title == "核对目录"
+    exercise_agent()
+
+
+def exercise_agent():
+    from importlib.metadata import version
+
+    with TemporaryDirectory() as temp, socket.socket() as occupied:
+        root = Path(temp)
+        data = root / "工作台"
+        index = root / "index"
+        env = dict(os.environ, PERSONAL_WORKBENCH_DATA_DIR=str(data), PROCAT_STATE_DIR=str(index))
+
+        def execute(*args):
+            return subprocess.run([str(PROCAT), *args], env=env, cwd=root, capture_output=True,
+                                  encoding="utf-8", timeout=25)
+
+        def procat(*args):
+            result = execute(*args)
+            assert result.returncode == 0, result.stderr
+            return json.loads(result.stdout)
+
+        assert execute("--version").stdout.strip() == f"procat {version('personal-workbench')}"
+        assert execute("--help").returncode == 0
+        procat("workspace", "status", "--json")
+        assert not data.exists() and not index.exists()
+        initialized = procat("workspace", "init", "--json")
+        assert initialized["created"] and initialized["status"] == "stopped"
+        workspace_id = initialized["id"]
+        assert any(item["id"] == workspace_id for item in procat("workspace", "list", "--json")["items"])
+        repeated = procat("workspace", "init", "--json")
+        assert repeated["id"] == workspace_id and not repeated["created"]
+        # An unavailable alternate port is acceptable when another runner owns 8765.
+        try:
+            occupied.bind(("127.0.0.1", 8765))
+            occupied.listen()
+        except OSError:
+            pass
+        target = ("--workspace", workspace_id)
+        start = ("workspace", "start", *target, "--json")
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(2) as pool:
+                starters = [pool.submit(procat, *start) for _ in range(2)]
+                first, second = [future.result() for future in starters]
+            assert first["id"] == second["id"] == workspace_id
+            assert first["url"] == second["url"] and not first["url"].endswith(":8765")
+            assert sorted((first["reused"], second["reused"])) == [False, True]
+            ready = procat("workspace", "status", *target, "--json")
+            assert ready["status"] == "ready"
+            note_payload = root / "笔记.json"
+            text = "今天天气不错，调研 Transformer"
+            note_payload.write_text(json.dumps({"title": "调研 Transformer", "body": text}, ensure_ascii=False),
+                                    encoding="utf-8-sig")
+            note = procat(*target, "create", "notes", "--json", f"@{note_payload}")
+            assert procat(*target, "get", "notes", note["id"])["body"] == text
+            second_note = procat(*target, "create", "notes", "--json", f"@{note_payload}")
+            found = procat(*target, "resolve", "notes", "调研 Transformer")
+            assert found["match"] == "ambiguous" and len(found["items"]) == 2
+            current = procat(*target, "get", "notes", second_note["id"])
+            assert procat(*target, "delete", "notes", current["id"], "--revision",
+                          str(current["revision"]))["deleted"] == second_note["id"]
+            assert procat(*target, "get", "notes", note["id"])["id"] == note["id"]
+            tomorrow = (date.fromisoformat(ready["today"]) + timedelta(days=1)).isoformat()
+            task = procat(*target, "create", "tasks", "--json", json.dumps({"title": "爬山", "due_date": tomorrow}))
+            readback = procat(*target, "get", "tasks", task["id"])
+            assert readback["project_id"] is None and readback["due_date"] == tomorrow and readback["title"] == "爬山"
+            assert "## 进行中" in procat(*target, "weekly")["body"]
+        finally:
+            from personal_workbench.lifecycle import read_state
+            runtime = read_state(index / f"{workspace_id}.json")
+            if runtime.get("pid"):
+                try:
+                    os.kill(runtime["pid"], signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                from personal_workbench.lifecycle import probe
+                from personal_workbench.agent_http import ProCatError
+                for _ in range(80):
+                    try:
+                        probe(runtime["url"])
+                    except ProCatError:
+                        break
+                    time.sleep(0.05)
+
+        failed = Workbench.open(root / "corrupt")
+        with failed._storage.connect() as db:
+            db.execute("PRAGMA user_version = 999")
+        env["PERSONAL_WORKBENCH_DATA_DIR"] = str(failed.data_dir)
+        selection = ("--workspace", failed.id, "--json")
+        error = execute("workspace", "start", *selection)
+        assert error.returncode == 1 and json.loads(error.stderr)["error"]["code"] == "schema_incompatible"
+        assert procat("workspace", "status", *selection)["status"] == "failed"
 
 
 def export(destination):

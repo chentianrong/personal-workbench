@@ -5,15 +5,16 @@ import hashlib
 import json
 import sys
 from datetime import date, datetime, timedelta
+from importlib.metadata import version
+from importlib.resources import files
 from pathlib import Path
-from string import Template
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from procat_client import (
-    RESOURCES, ProCatError, connect, directory, preview_workspace, sdk_restore,
-    workspace_needs_confirmation,
-)
+import portalocker
+
+from . import WorkbenchError, lifecycle
+from .agent_http import RESOURCES, ProCatError, directory
 
 
 STATUS = {"未开始": "todo", "进行中": "in_progress", "已完成": "done"}
@@ -214,17 +215,22 @@ def weekly(client, settings, week):
             stamp = item.get(field)
             if field == "completed_at":
                 stamp = datetime.fromisoformat(stamp).astimezone(tz).date().isoformat()
-            extra = f"（{stamp}）" if stamp else ""
+            label = "完成" if field == "completed_at" else "截止"
+            extra = f"（{label} {stamp}）" if stamp else ""
             lines.append(f"- {title}{extra}")
         return "\n".join(lines) or "无"
 
-    template = Path(__file__).resolve().parents[1] / "assets" / "weekly-review.md"
+    template = files("personal_workbench").joinpath("weekly-review.md")
     title = f"ProCat 周回顾｜{start} 至 {end}"
-    body = Template(template.read_text(encoding="utf-8")).substitute(
-        start=start, end=end, today=today, timezone=settings["timezone"],
-        in_progress=bullets(active, "due_date"), overdue=bullets(overdue, "due_date"),
-        completed=bullets(completed, "completed_at"),
-    )
+    body = template.read_text(encoding="utf-8").format_map({
+        "周一日期": start,
+        "周日日期": end,
+        "工作台时区": settings["timezone"],
+        "统计日期": today,
+        "当前进行中的任务列表": bullets(active, "due_date"),
+        "当前逾期且未完成的任务列表": bullets(overdue, "due_date"),
+        "本周完成的任务列表": bullets(completed, "completed_at"),
+    })
     return {"title": title, "body": body, "start": start.isoformat(), "end": end.isoformat(),
             "timezone": settings["timezone"]}
 
@@ -244,10 +250,6 @@ def upload(client, path, source):
         raise ProCatError(exc.code, str(exc), details={"recheck": candidates}) from exc
 
 
-def restored(data_dir):
-    return {"data_dir": str(data_dir), "launch_args": ["personal-workbench", "serve", "--data-dir", str(data_dir)]}
-
-
 def http_restore(client, settings, source):
     parent = directory(settings["data_dir"]).parent / "personal-workbench-restores"
     initial = set(parent.glob("*/workspace.json"))
@@ -259,82 +261,111 @@ def http_restore(client, settings, source):
         candidates = sorted(str(path.parent) for path in set(parent.glob("*/workspace.json")) - initial)
         raise ProCatError(exc.code, str(exc), details={"restore_parent": str(parent),
                                                        "candidate_directories": candidates}) from exc
-    return restored(result["data_dir"])
+    candidate = lifecycle.describe(directory(result["data_dir"]), "restore")
+    if candidate is None:
+        raise ProCatError("result_unknown", "The restored workspace could not be verified.")
+    lifecycle.remember(candidate["id"], candidate["data_dir"])
+    return candidate
+
+
+class JsonParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ProCatError("invalid_input", message)
 
 
 def parser():
-    root = argparse.ArgumentParser(description="Manage a local ProCat workspace.")
-    root.add_argument("--url")
-    root.add_argument("--data-dir")
-    root.add_argument("--offline", action="store_true")
+    root = JsonParser(prog="procat", description="Manage local ProCat workspaces through their REST API.")
+    root.add_argument("--version", action="version", version=f"procat {version('personal-workbench')}")
+    root.add_argument("--workspace", help="Workspace ID from procat workspace list --json.")
     commands = root.add_subparsers(dest="command", required=True)
-    commands.add_parser("status")
-    for name in ("list", "resolve", "get", "create", "update", "delete"):
-        command = commands.add_parser(name)
+    workspace = commands.add_parser("workspace", help="Discover, inspect, initialize, or start workspaces.")
+    actions = workspace.add_subparsers(dest="action", required=True)
+    for action, description in (
+        ("list", "List discovered local workspaces."),
+        ("status", "Inspect one workspace or identify available candidates."),
+        ("init", "Initialize or reuse the configured default workspace."),
+        ("start", "Start an existing workspace and wait until it is ready."),
+    ):
+        command = actions.add_parser(action, help=description, description=description)
+        command.add_argument("--json", action="store_true", help="Return structured JSON (the default).")
+        if action in ("status", "start"):
+            command.add_argument("--workspace", required=action == "start", help="ID from workspace list.")
+    record_commands = {
+        "list": "List records, following all pages unless --page is set.",
+        "resolve": "Find records by exact name or title.",
+        "get": "Read a record by ID.",
+        "create": "Create a record from the supplied fields.",
+        "update": "Update fields on a record at the given revision.",
+        "delete": "Delete a record at the given revision.",
+    }
+    for name, description in record_commands.items():
+        command = commands.add_parser(name, help=description, description=description)
         command.add_argument("resource", choices=RESOURCES)
         if name in ("get", "update", "delete"):
-            command.add_argument("id")
+            command.add_argument("id", help="Record UUID from get, list, resolve, or search.")
         if name == "resolve":
-            command.add_argument("name")
+            command.add_argument("name", help="Exact project or tag name, or record title.")
         if name in ("list", "resolve"):
-            command.add_argument("--query", type=object_arg, default={})
+            command.add_argument("--query", type=object_arg, default={}, help="Filters as a JSON object or @file.")
         if name == "list":
-            command.add_argument("--page", action="store_true")
+            command.add_argument("--page", action="store_true", help="Return one page instead of all matching records.")
         if name in ("create", "update"):
-            command.add_argument("--json", dest="values", type=object_arg, required=True)
+            command.add_argument("--json", dest="values", type=object_arg, required=True,
+                                 help="Fields as a JSON object or @file.")
         if name in ("update", "delete"):
-            command.add_argument("--revision", type=int, required=True)
-    for name in ("archive", "restore-project", "timezone"):
-        command = commands.add_parser(name)
-        command.add_argument("id" if name != "timezone" else "name")
-        command.add_argument("--revision", type=int, required=True)
-    command = commands.add_parser("batch-update")
-    command.add_argument("--query", type=object_arg, required=True)
-    command.add_argument("--where", type=object_arg, default={})
-    command.add_argument("--json", dest="values", type=object_arg, required=True)
-    command = commands.add_parser("search")
-    command.add_argument("keyword")
-    command.add_argument("--query", type=object_arg, default={})
+            command.add_argument("--revision", type=int, required=True, help="Revision from the current record.")
+    for name, description in (
+        ("archive", "Archive a project."),
+        ("restore-project", "Unarchive a project."),
+    ):
+        command = commands.add_parser(name, help=description, description=description)
+        command.add_argument("id", help="Project UUID.")
+        command.add_argument("--revision", type=int, required=True, help="Revision from get projects.")
+    command = commands.add_parser("timezone", help="Change the workspace time zone.")
+    command.add_argument("name", help="IANA time zone, for example Asia/Shanghai.")
+    command.add_argument("--revision", type=int, required=True, help="Settings revision from status.")
+    command = commands.add_parser("batch-update", help="Update every task in the specified scope.")
+    command.add_argument("--query", type=object_arg, required=True, help="Task list filters as JSON or @file.")
+    command.add_argument("--where", type=object_arg, default={},
+                         help="Additional equality filters as JSON or @file. Arrays match any value.")
+    command.add_argument("--json", dest="values", type=object_arg, required=True,
+                         help="Task fields to change as JSON or @file.")
+    command = commands.add_parser("search", help="Search project, task, note, and bookmark records.")
+    command.add_argument("keyword", help="Text to search for.")
+    command.add_argument("--query", type=object_arg, default={}, help="Search filters as JSON or @file.")
     for name in ("attachments", "upload"):
-        command = commands.add_parser(name)
+        command = commands.add_parser(name, help="List attachments." if name == "attachments" else "Upload a file.")
         command.add_argument("resource", choices=("notes", "bookmarks"))
-        command.add_argument("id")
+        command.add_argument("id", help="Parent note or bookmark UUID.")
         if name == "upload":
-            command.add_argument("source", type=directory)
-    for name in ("attachment", "download", "delete-attachment"):
-        command = commands.add_parser(name)
-        command.add_argument("id")
+            command.add_argument("source", type=directory, help="Path to the local file to upload.")
+    for name, description in (
+        ("attachment", "Show attachment metadata."),
+        ("download", "Download an attachment to a new file."),
+        ("delete-attachment", "Delete an attachment."),
+    ):
+        command = commands.add_parser(name, help=description, description=description)
+        command.add_argument("id", help="Attachment UUID.")
         if name == "download":
-            command.add_argument("destination", type=directory)
-    commands.add_parser("backup").add_argument("destination", type=directory)
-    command = commands.add_parser("restore-workspace")
-    command.add_argument("source", type=directory)
-    command.add_argument("--into", type=directory)
-    command = commands.add_parser("weekly")
-    command.add_argument("--week", type=date.fromisoformat)
-    command.add_argument("--save", action="store_true")
+            command.add_argument("destination", type=directory, help="Output path, including the file name.")
+    command = commands.add_parser("backup", help="Download a workspace backup ZIP.")
+    command.add_argument("destination", type=directory, help="Path to a new ZIP file.")
+    command = commands.add_parser("restore-workspace", help="Upload a backup ZIP and create a separate workspace.")
+    command.add_argument("source", type=directory, help="Path to the ProCat backup ZIP.")
+    command = commands.add_parser("weekly", help="Generate a Markdown weekly review.")
+    command.add_argument("--week", type=date.fromisoformat,
+                         help="Date in the selected week (YYYY-MM-DD). Defaults to the current workspace week.")
+    command.add_argument("--save", action="store_true", help="Save the review as a new note.")
     return root
 
 
 def run(args):
     command = args.command
-    if args.url and args.offline:
-        raise ProCatError("conflicting_options", "Use either --url or --offline.")
-    if command == "restore-workspace" and args.into:
-        return restored(sdk_restore(args.source, args.into))
-    write = command in {
-        "create", "update", "delete", "archive", "restore-project", "timezone", "batch-update",
-        "upload", "delete-attachment", "backup", "restore-workspace",
-    } or (command == "weekly" and args.save)
-    client, settings, _ = connect(args.url, args.data_dir, args.offline, write=write)
-    if command == "status":
-        path = directory(settings["data_dir"])
-        return {**settings, "mode": client.mode, "url": client.url,
-                "preview": preview_workspace(path),
-                "confirmation_required": not (args.url or args.data_dir) and (
-                    workspace_needs_confirmation(path) if client.mode == "http"
-                    else preview_workspace(path)
-                )}
+    if command == "workspace":
+        return lifecycle.run(args)
+    if not args.workspace:
+        raise ProCatError("workspace_required", "Use --workspace ID before the business command.")
+    client, settings = lifecycle.ready_client(args.workspace)
     if command == "timezone":
         return versioned(client, "PATCH", "/settings", changes={"timezone": args.name}, revision=args.revision)[0]
     if command == "weekly":
@@ -349,8 +380,6 @@ def run(args):
                  for key, value in args.where.items()}
         return batch_update(client, settings, task_values(args.query), task_values(where), task_values(args.values))
     if command == "restore-workspace":
-        if client.mode != "http":
-            raise ProCatError("restore_parent_required", "Offline restore requires --into.")
         return http_restore(client, settings, args.source)
     if command == "backup":
         if args.destination.exists():
@@ -390,17 +419,25 @@ def run(args):
     return versioned(client, "PATCH", path, changes=values, revision=args.revision)[0]
 
 
-def main():
+def main(argv=None):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     try:
-        args = parser().parse_args()
+        args = parser().parse_args(argv)
         result = run(args)
     except ProCatError as exc:
         print(json.dumps({"error": exc.as_dict()}, ensure_ascii=False), file=sys.stderr)
         return 1
+    except WorkbenchError as exc:
+        print(json.dumps({"error": ProCatError(exc.code, str(exc), details=exc.details).as_dict()},
+                         ensure_ascii=False), file=sys.stderr)
+        return 1
+    except portalocker.exceptions.LockException:
+        print('{"error":{"code":"storage_busy","message":"Another workspace operation is in progress."}}',
+              file=sys.stderr)
+        return 1
     except ZoneInfoNotFoundError:
-        print('{"error":{"code":"timezone_data_missing","message":"Install IANA timezone data or use the ProCat SDK interpreter."}}',
+        print('{"error":{"code":"timezone_data_missing","message":"Install tzdata in the ProCat Python environment."}}',
               file=sys.stderr)
         return 1
     except (OSError, ValueError, TypeError) as exc:

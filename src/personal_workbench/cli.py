@@ -19,7 +19,7 @@ def port_number(value):
     raise argparse.ArgumentTypeError("port must be an integer from 1 to 65535")
 
 
-def serve(args):
+def serve(args, *, managed=False, expected_id=None, on_start=None):
     import uvicorn
     from .api import create_app
 
@@ -31,26 +31,38 @@ def serve(args):
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind((host, args.port))
-            listener.listen()
         except OSError as exc:
-            with socket.socket() as alternative:
-                alternative.bind((host, 0))
-                port = alternative.getsockname()[1]
-            raise WorkbenchError("port_unavailable", f"Port {args.port} is unavailable. "
-                                 f"Try: personal-workbench serve --port {port}.") from exc
+            if managed:
+                listener.bind((host, 0))
+            else:
+                with socket.socket() as alternative:
+                    alternative.bind((host, 0))
+                    port = alternative.getsockname()[1]
+                raise WorkbenchError("port_unavailable", f"Port {args.port} is unavailable. "
+                                     f"Try: personal-workbench serve --port {port}.") from exc
+        listener.listen()
+        port = listener.getsockname()[1]
         logging.basicConfig(level=logging.INFO, format="%(message)s")
-        url = f"http://{host}:{args.port}"
-        app = create_app(Workbench.open(args.data_dir), port=args.port)
+        url = f"http://{host}:{port}"
+        wb = Workbench.open(args.data_dir)
+        if expected_id is not None and wb.id != expected_id:
+            raise WorkbenchError("workspace_mismatch", "The workspace identity changed.")
+        app = create_app(wb, port=port)
+        if on_start is not None:
+            on_start(wb, url)
 
         async def run():
             server = uvicorn.Server(uvicorn.Config(
-                app, host=host, port=args.port, access_log=False, proxy_headers=False,
+                app, host=host, port=port, access_log=False, proxy_headers=False,
             ))
             worker = asyncio.create_task(server.serve(sockets=[listener]))
             try:
                 while not server.started and not worker.done():
                     await asyncio.sleep(0.01)
                 if server.started:
+                    if not managed:
+                        from .lifecycle import remember_server
+                        remember_server(wb, url)
                     print(url, flush=True)
                     if not args.no_open:
                         opener = Timer(0, webbrowser.open, (url,))
