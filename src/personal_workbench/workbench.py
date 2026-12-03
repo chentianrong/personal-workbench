@@ -37,6 +37,7 @@ class Workbench:
     def __init__(self, storage: Storage):
         self._storage = storage
         self.data_dir = storage.root
+        self.id = storage.metadata()[0]
         self.settings = WorkspaceSettings(storage)
         self.projects = Projects(storage)
         self.tasks = Tasks(storage)

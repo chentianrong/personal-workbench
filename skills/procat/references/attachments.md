@@ -1,40 +1,17 @@
-# 处理附件
+# 附件
 
-`SCRIPT` 是脚本绝对路径。`URL` 和 `DATA_DIR` 使用 `status` 的返回值。文件路径加引号。
-
-## 1. 定位父条目和附件
-
-用 [查询记录](api.md) 定位笔记或书签。`RESOURCE` 填 `notes` 或 `bookmarks`，`ENTRY_ID` 填父条目的 ID。
+先按 [查询记录](api.md) 找到笔记或书签，取记录 ID。将 `RESOURCE` 替换为 `notes` 或 `bookmarks`。使用已就绪的工作台 ID。
 
 ```text
-python "SCRIPT" --url "URL" --data-dir "DATA_DIR" attachments RESOURCE "ENTRY_ID"
+procat --workspace "WORKSPACE_ID" attachments RESOURCE "RECORD_ID"
+procat --workspace "WORKSPACE_ID" upload RESOURCE "RECORD_ID" "SOURCE_FILE"
+procat --workspace "WORKSPACE_ID" attachment "ATTACHMENT_ID"
+procat --workspace "WORKSPACE_ID" download "ATTACHMENT_ID" "DESTINATION_FILE"
+procat --workspace "WORKSPACE_ID" delete-attachment "ATTACHMENT_ID"
 ```
 
-列表中用 `filename`、`size_bytes` 或 `created_at` 区分同名文件。要查看详情、下载或删除时，使用附件自己的 `id` 作为 `ATTACHMENT_ID`。
-
-## 2. 执行指定操作
-
-**上传**。`INPUT_FILE` 为现有本地文件。ProCat 0.1.0 的上限是 100 MiB。
-
-```text
-python "SCRIPT" --url "URL" --data-dir "DATA_DIR" upload RESOURCE "ENTRY_ID" "INPUT_FILE"
-```
-
-核对 `filename` 和 `size_bytes`，需要比对内容时用 `sha256`。遇到 `result_unknown` 先核对 `error.details.recheck`。
-
-**查看详情或下载**。`OUTPUT_FILE` 为新文件，父目录须存在。
-
-```text
-python "SCRIPT" --url "URL" --data-dir "DATA_DIR" attachment "ATTACHMENT_ID"
-python "SCRIPT" --url "URL" --data-dir "DATA_DIR" download "ATTACHMENT_ID" "OUTPUT_FILE"
-```
-
-下载成功后提供返回的 `path`。
-
-**删除**。使用用户指定的附件 ID。
-
-```text
-python "SCRIPT" --url "URL" --data-dir "DATA_DIR" delete-attachment "ATTACHMENT_ID"
-```
-
-命令成功时，核对返回的 `deleted`。
+- 上传源路径取用户选定的本地文件。上传会保存副本，返回 `id`、`filename` 和 `sha256`。
+- 下载和删除用附件列表里的 `id`。同名附件按大小、上传时间或指纹区分。
+- 下载时选择实际输出文件路径，父目录需存在。已存在的文件会返回 `destination_exists`。成功后返回 `path`。
+- 删除会移除工作台内的附件副本。成功后用 `attachments` 复查。
+- 上传返回 `result_unknown` 时，用 `error.details.recheck` 和附件列表核对文件指纹，再决定后续操作。

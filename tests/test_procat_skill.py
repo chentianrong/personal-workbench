@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import socket
 import subprocess
@@ -10,20 +9,16 @@ from pathlib import Path
 import pytest
 
 from personal_workbench import Workbench
-
-
-SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "procat" / "scripts" / "procat.py"
+from personal_workbench import lifecycle, procat
+from personal_workbench.agent_http import HttpClient, ProCatError
 
 
 @pytest.fixture
 def command(monkeypatch, tmp_path):
-    monkeypatch.syspath_prepend(str(SCRIPT.parent))
-    spec = importlib.util.spec_from_file_location("procat_skill", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("PERSONAL_WORKBENCH_DATA_DIR", raising=False)
-    return module
+    monkeypatch.setenv("PROCAT_STATE_DIR", str(tmp_path / "index"))
+    monkeypatch.setenv("PERSONAL_WORKBENCH_DATA_DIR", str(tmp_path / "preview-workbench"))
+    return procat
 
 
 def run(command, target, *args, query=None, values=None, where=None):
@@ -48,10 +43,9 @@ def workspace(tmp_path, command):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
-        from procat_client import HttpClient, ProCatError
         for _ in range(80):
             try:
-                HttpClient(url).identify()
+                lifecycle.probe(url)
                 break
             except ProCatError as exc:
                 if exc.code != "service_unavailable" or process.poll() is not None:
@@ -59,7 +53,8 @@ def workspace(tmp_path, command):
                 time.sleep(0.05)
         else:
             pytest.fail("Temporary ProCat server did not become ready.")
-        yield wb, ["--url", url, "--data-dir", str(path)]
+        lifecycle.remember(wb.id, path, url=url)
+        yield wb, ["--workspace", wb.id]
     finally:
         process.terminate()
         process.communicate(timeout=10)
@@ -67,16 +62,20 @@ def workspace(tmp_path, command):
 
 def test_target_and_resources(command, workspace, tmp_path, monkeypatch):
     wb, target = workspace
-    status = run(command, target, "status")
+    status = run(command, [], "workspace", "status", *target, "--json")
     assert Path(status["data_dir"]) == wb.data_dir
-    monkeypatch.setattr(sys.modules["procat_client"], "DEFAULT_URL", status["url"])
-    assert run(command, [], "status")["confirmation_required"]
-    with pytest.raises(command.ProCatError, match="Confirm the workspace"):
+    with pytest.raises(command.ProCatError, match="Workspace ID|--workspace"):
         run(command, [], "create", "tasks", values={"title": "预览"})
+    other_workspace = Workbench.open(tmp_path / "other")
+    lifecycle.remember(other_workspace.id, other_workspace.data_dir, url=status["url"])
     with pytest.raises(command.ProCatError) as denied:
-        run(command, ["--url", status["url"], "--data-dir", str(tmp_path / "other")], "status")
+        run(command, ["--workspace", other_workspace.id], "create", "tasks", values={"title": "误写"})
     assert denied.value.code == "workspace_mismatch"
-    assert status["url"] == target[1]
+    client = HttpClient(status["url"])
+    client.workspace_id = other_workspace.id
+    with pytest.raises(ProCatError) as at_server:
+        client.request("POST", "/tasks", body={"title": "误写"})
+    assert at_server.value.code == "workspace_mismatch" and wb.tasks.list().total == 0
 
     project = run(command, target, "create", "projects", values={"name": "官网改版"})
     other = run(command, target, "create", "projects", values={"name": "另一个项目"})
@@ -126,12 +125,12 @@ def test_files_and_restored_workspace(command, workspace, tmp_path):
     archive = tmp_path / "backup.zip"
     assert run(command, target, "backup", str(archive))["path"] == str(archive)
     result = run(command, target, "restore-workspace", str(archive))
-    assert result["launch_args"][-1] == result["data_dir"]
     assert Path(result["data_dir"]) != original.data_dir
     recovered = Workbench.open(result["data_dir"])
+    assert result["id"] == recovered.id != original.id
     assert recovered.data_dir.parent == original.data_dir.parent / "personal-workbench-restores"
     assert recovered.notes.get(note.id).title == note.title
-    assert run(command, target, "status")["data_dir"] == str(original.data_dir)
+    assert run(command, [], "workspace", "status", *target)["data_dir"] == str(original.data_dir)
     run(command, target, "delete-attachment", attached["id"])
     assert not run(command, target, "attachments", "notes", note.id)
     assert recovered.attachments.list("note", note.id).total == 1
@@ -152,8 +151,7 @@ def test_batch_reads_all_before_writing(command, workspace):
 
 def test_version_conflict_and_lost_response(command, workspace):
     wb, target = workspace
-    options = command.parser().parse_args([*target, "status"])
-    client, settings, _ = command.connect(options.url, options.data_dir)
+    client, settings = lifecycle.ready_client(wb.id)
     original_request = client.request
     task = wb.tasks.create(title="初始", priority="high")
     path = command.record_path("tasks", task.id)
@@ -214,7 +212,7 @@ def test_cli_from_another_directory(workspace, tmp_path):
     wb, target = workspace
     request = tmp_path / "新任务.json"
     request.write_text(json.dumps({"title": "核对目录"}, ensure_ascii=False), encoding="utf-8-sig")
-    result = subprocess.run([sys.executable, "-S", str(SCRIPT), *target,
+    result = subprocess.run([sys.executable, "-m", "personal_workbench.procat", *target,
                              "create", "tasks", "--json", "@" + str(request)],
                             cwd=tmp_path, capture_output=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr

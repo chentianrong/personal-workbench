@@ -5,13 +5,16 @@ import hashlib
 import json
 import sys
 from datetime import date, datetime, timedelta
+from importlib.metadata import version
+from importlib.resources import files
 from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from procat_client import (
-    RESOURCES, ProCatError, connect, directory,
-)
+import portalocker
+
+from . import WorkbenchError, lifecycle
+from .agent_http import RESOURCES, ProCatError, directory
 
 
 STATUS = {"未开始": "todo", "进行中": "in_progress", "已完成": "done"}
@@ -217,7 +220,7 @@ def weekly(client, settings, week):
             lines.append(f"- {title}{extra}")
         return "\n".join(lines) or "无"
 
-    template = Path(__file__).resolve().parents[1] / "assets" / "weekly-review.md"
+    template = files("personal_workbench").joinpath("weekly-review.md")
     title = f"ProCat 周回顾｜{start} 至 {end}"
     body = template.read_text(encoding="utf-8").format_map({
         "周一日期": start,
@@ -247,10 +250,6 @@ def upload(client, path, source):
         raise ProCatError(exc.code, str(exc), details={"recheck": candidates}) from exc
 
 
-def restored(data_dir):
-    return {"data_dir": str(data_dir), "launch_args": ["personal-workbench", "serve", "--data-dir", str(data_dir)]}
-
-
 def http_restore(client, settings, source):
     parent = directory(settings["data_dir"]).parent / "personal-workbench-restores"
     initial = set(parent.glob("*/workspace.json"))
@@ -262,15 +261,35 @@ def http_restore(client, settings, source):
         candidates = sorted(str(path.parent) for path in set(parent.glob("*/workspace.json")) - initial)
         raise ProCatError(exc.code, str(exc), details={"restore_parent": str(parent),
                                                        "candidate_directories": candidates}) from exc
-    return restored(result["data_dir"])
+    candidate = lifecycle.describe(directory(result["data_dir"]), "restore")
+    if candidate is None:
+        raise ProCatError("result_unknown", "The restored workspace could not be verified.")
+    lifecycle.remember(candidate["id"], candidate["data_dir"])
+    return candidate
+
+
+class JsonParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ProCatError("invalid_input", message)
 
 
 def parser():
-    root = argparse.ArgumentParser(description="Manage a local ProCat workspace through its REST API.")
-    root.add_argument("--url", help="Running ProCat base URL (default: http://127.0.0.1:8765).")
-    root.add_argument("--data-dir", help="Expected data directory reported by the service.")
+    root = JsonParser(prog="procat", description="Manage local ProCat workspaces through their REST API.")
+    root.add_argument("--version", action="version", version=f"procat {version('personal-workbench')}")
+    root.add_argument("--workspace", help="Workspace ID from procat workspace list --json.")
     commands = root.add_subparsers(dest="command", required=True)
-    commands.add_parser("status", help="Show the service URL, data directory, and workspace settings.")
+    workspace = commands.add_parser("workspace", help="Discover, inspect, initialize, or start workspaces.")
+    actions = workspace.add_subparsers(dest="action", required=True)
+    for action, description in (
+        ("list", "List discovered local workspaces."),
+        ("status", "Inspect one workspace or identify available candidates."),
+        ("init", "Initialize or reuse the configured default workspace."),
+        ("start", "Start an existing workspace and wait until it is ready."),
+    ):
+        command = actions.add_parser(action, help=description, description=description)
+        command.add_argument("--json", action="store_true", help="Return structured JSON (the default).")
+        if action in ("status", "start"):
+            command.add_argument("--workspace", required=action == "start", help="ID from workspace list.")
     record_commands = {
         "list": "List records, following all pages unless --page is set.",
         "resolve": "Find records by exact name or title.",
@@ -342,13 +361,11 @@ def parser():
 
 def run(args):
     command = args.command
-    write = command in {
-        "create", "update", "delete", "archive", "restore-project", "timezone", "batch-update",
-        "upload", "delete-attachment", "backup", "restore-workspace",
-    } or (command == "weekly" and args.save)
-    client, settings, needs_confirmation = connect(args.url, args.data_dir, write=write)
-    if command == "status":
-        return {**settings, "url": client.url, "confirmation_required": needs_confirmation}
+    if command == "workspace":
+        return lifecycle.run(args)
+    if not args.workspace:
+        raise ProCatError("workspace_required", "Use --workspace ID before the business command.")
+    client, settings = lifecycle.ready_client(args.workspace)
     if command == "timezone":
         return versioned(client, "PATCH", "/settings", changes={"timezone": args.name}, revision=args.revision)[0]
     if command == "weekly":
@@ -402,17 +419,25 @@ def run(args):
     return versioned(client, "PATCH", path, changes=values, revision=args.revision)[0]
 
 
-def main():
+def main(argv=None):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     try:
-        args = parser().parse_args()
+        args = parser().parse_args(argv)
         result = run(args)
     except ProCatError as exc:
         print(json.dumps({"error": exc.as_dict()}, ensure_ascii=False), file=sys.stderr)
         return 1
+    except WorkbenchError as exc:
+        print(json.dumps({"error": ProCatError(exc.code, str(exc), details=exc.details).as_dict()},
+                         ensure_ascii=False), file=sys.stderr)
+        return 1
+    except portalocker.exceptions.LockException:
+        print('{"error":{"code":"storage_busy","message":"Another workspace operation is in progress."}}',
+              file=sys.stderr)
+        return 1
     except ZoneInfoNotFoundError:
-        print('{"error":{"code":"timezone_data_missing","message":"Install tzdata in the Python environment running this script."}}',
+        print('{"error":{"code":"timezone_data_missing","message":"Install tzdata in the ProCat Python environment."}}',
               file=sys.stderr)
         return 1
     except (OSError, ValueError, TypeError) as exc:

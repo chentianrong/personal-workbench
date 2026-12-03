@@ -6,15 +6,12 @@ import mimetypes
 import os
 import re
 import shutil
-import sys
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 
-DEFAULT_URL = "http://127.0.0.1:8765"
 PREFIX = "/api/v1"
-DATABASE = "workbench.sqlite3"
 RESOURCES = ("projects", "tasks", "notes", "bookmarks", "tags")
 
 
@@ -62,7 +59,7 @@ def save_response(response, destination):
 
 
 class HttpClient:
-    def __init__(self, url):
+    def __init__(self, url, *, timeout=10):
         try:
             parts = urlsplit(url)
             port = parts.port or 80
@@ -73,19 +70,12 @@ class HttpClient:
             raise ProCatError("invalid_url", "Use http://127.0.0.1:PORT or http://localhost:PORT.")
         self.port = port
         self.url = f"http://127.0.0.1:{port}"
-        self.paths = None
-        self.expected_dir = None
+        self.workspace_id = None
+        self.timeout = timeout
 
     def request(self, method, path, *, query=None, body=None, revision=None, source=None, destination=None):
-        endpoint = PREFIX + path
-        if self.paths is not None:
-            route = re.sub(r"/[0-9a-f-]{36}(?=/|$)", "/{record_id}", endpoint)
-            if method.lower() not in self.paths.get(route, {}):
-                raise ProCatError("unsupported_operation", f"{method} {route} is missing in OpenAPI.")
-        if method != "GET" and self.expected_dir is not None:
-            current, _ = self.request("GET", "/settings")
-            if directory(current["data_dir"]) != self.expected_dir:
-                raise ProCatError("workspace_mismatch", "The service now points to a different workspace.")
+        scope = f"/workspaces/{self.workspace_id}" if self.workspace_id else ""
+        endpoint = PREFIX + scope + path
         headers = {}
         if method != "GET":
             headers["X-Workbench-Request"] = "1"
@@ -98,7 +88,8 @@ class HttpClient:
             values = {key: str(value).lower() if isinstance(value, bool) else value
                       for key, value in query.items() if value is not None}
             endpoint += "?" + urlencode(values)
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=120 if source or destination else 10)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port,
+                                                timeout=120 if source or destination else self.timeout)
         try:
             try:
                 connection.connect()
@@ -153,51 +144,3 @@ class HttpClient:
                 connection.send(block)
                 size -= len(block)
             connection.send(end)
-
-    def identify(self):
-        health, _ = self.request("GET", "/health")
-        settings, token = self.request("GET", "/settings")
-        contract, _ = self.request("GET", "/openapi.json")
-        if (not isinstance(health, dict) or health.get("status") != "ready" or not isinstance(settings, dict)
-                or not isinstance(contract, dict) or contract.get("info", {}).get("title") != "ProCat"
-                or not isinstance(contract.get("paths"), dict)
-                or not all(key in settings for key in ("data_dir", "timezone", "today", "revision"))):
-            raise ProCatError("unexpected_service", f"{self.url} did not identify as ProCat.")
-        self.paths = contract["paths"]
-        self.expected_dir = directory(settings["data_dir"])
-        return settings, token
-
-
-def platform_directory():
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    elif sys.platform == "darwin":
-        base = Path.home() / "Library" / "Application Support"
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-    return directory(base / "personal-workbench")
-
-
-def preview_workspace(path):
-    return any(re.search(r"(^|[-_. ])(preview|test|demo|sandbox|pytest)([-_. ]|$)", part.casefold())
-               for part in path.parts[1:])
-
-
-def workspace_needs_confirmation(path):
-    default = platform_directory()
-    return preview_workspace(path) or (path != default and (default / DATABASE).is_file())
-
-
-def connect(url, data_dir, *, write=False):
-    client = HttpClient(url or DEFAULT_URL)
-    settings, _ = client.identify()
-    actual = directory(settings["data_dir"])
-    configured = data_dir or os.environ.get("PERSONAL_WORKBENCH_DATA_DIR")
-    if configured and directory(configured) != actual:
-        raise ProCatError("workspace_mismatch", "The service points to a different workspace.",
-                          details={"actual": str(actual), "expected": str(directory(configured))})
-    needs_confirmation = not (url or data_dir) and workspace_needs_confirmation(actual)
-    if write and needs_confirmation:
-        raise ProCatError("workspace_confirmation_required", "Confirm the workspace before writing.",
-                          details={"data_dir": str(actual), "url": client.url})
-    return client, settings, needs_confirmation
