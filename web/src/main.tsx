@@ -1,5 +1,5 @@
 import { render } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { all, api, type Entry, type Kind, type Project, type SearchResult, type Settings, type Tag, type Task } from './api';
 import { Empty, ErrorLine, Heading, Icon, IconButton, Select, Tabs, labels, priorities, statuses, useResource } from './shared';
 import { Editor } from './editor';
@@ -204,13 +204,10 @@ function App() {
     return {tasks, entries, results};
   }, JSON.stringify([current, projectTab, archiveTab, listStatus, type, libraryProject, tagId, q, include]), revision);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (restoreScroll === undefined || !records.data || !baseline.data) return;
-    const frame = requestAnimationFrame(() => {
-      window.scrollTo(0, restoreScroll);
-      setRestoreScroll(undefined);
-    });
-    return () => cancelAnimationFrame(frame);
+    window.scrollTo(0, restoreScroll);
+    setRestoreScroll(undefined);
   }, [restoreScroll, records.data, baseline.data]);
 
   useEffect(() => {
