@@ -65,10 +65,11 @@ export function SettingsView({settings, refresh}: {settings: Settings; refresh: 
     }
   }
 
-  return <><section class="settings-section">
-    <h2>数据目录</h2><code>{settings.data_dir}</code>
-  </section><section class="settings-section">
-    <h2>工作台时区</h2>
+  return <><section class="settings-section settings-panel" aria-labelledby="settings-directory">
+    <h2 id="settings-directory"><Icon name="folder"/>数据目录</h2>
+    <code class="settings-path">{settings.data_dir}</code>
+  </section><section class="settings-section settings-panel" aria-labelledby="settings-timezone">
+    <h2 id="settings-timezone"><Icon name="clock-3"/>工作台时区</h2>
     <form id="timezone-form" onSubmit={async event => {
       event.preventDefault(); setSaved(false); setZoneError(undefined); setBusy('zone');
       try {
@@ -77,22 +78,24 @@ export function SettingsView({settings, refresh}: {settings: Settings; refresh: 
       } catch (error) { setZoneError(error); }
       finally { setBusy(''); }
     }}>
-      <label class="field"><span class="sr-only">IANA 时区</span><input aria-invalid={!!zoneError} aria-label="IANA 时区" required
+      <label class="field">IANA 时区<input aria-invalid={!!zoneError} required
         value={timezone} placeholder="Asia/Shanghai" onInput={event => { setTimezone(event.currentTarget.value); setSaved(false); }}/></label>
-      <button class="button" disabled={!!busy}><Icon name="check"/>保存时区</button>
+      <button class="button primary" disabled={!!busy}><Icon name="check"/>{busy === 'zone' ? '正在保存…' : '保存时区'}</button>
       {saved && <span role="status">已保存</span>}
     </form><ErrorLine error={zoneError} retry={refresh}/>
-  </section><section class="settings-section">
-    <h2>备份与恢复</h2>
-    <div class="settings-inline"><button class="button" disabled={!!busy} onClick={() => void download()}>
+  </section><section class="settings-section settings-panel" aria-labelledby="settings-backup">
+    <h2 id="settings-backup"><Icon name="archive"/>备份与恢复</h2>
+    <div class="settings-operation"><h3>备份</h3><button class="button" disabled={!!busy} onClick={() => void download()}>
       <Icon name="download"/>{busy === 'backup' ? '正在备份…' : '下载备份'}
     </button></div><ErrorLine error={backupError}/>
-    <form class="settings-inline restore-form" onSubmit={event => { event.preventDefault(); void restore(); }}>
-      <label class="field"><span>备份文件</span><input type="file" accept=".zip,application/zip" required
-        onChange={event => setRestoreFile(event.currentTarget.files?.[0])}/></label>
+    <form class="settings-operation restore-form" aria-labelledby="settings-restore" onSubmit={event => { event.preventDefault(); void restore(); }}>
+      <div><h3 id="settings-restore">恢复</h3><label class="file-picker button">选择 ZIP
+        <input class="sr-only" type="file" aria-label="备份文件" aria-describedby="backup-filename" accept=".zip,application/zip" required
+          onChange={event => {setRestoreFile(event.currentTarget.files?.[0]); setRestoreError(undefined); setRestored(undefined);}}/>
+      </label><span class="settings-filename" id="backup-filename">{restoreFile?.name ?? '未选择文件'}</span></div>
       <button class="button" disabled={!!busy || !restoreFile}><Icon name="upload"/>{busy === 'restore' ? '正在恢复…' : '恢复到新目录'}</button>
     </form><ErrorLine error={restoreError}/>
-    {restored && <div class="note" role="status"><p>已恢复到 <code>{restored.data_dir}</code></p>
+    {restored && <div class="note settings-result" role="status"><p>已恢复到 <code>{restored.data_dir}</code></p>
       <code>procat workspace start --workspace "{restored.id}" --open</code></div>}
   </section><section class="settings-section">
     <h2>运行状态</h2>

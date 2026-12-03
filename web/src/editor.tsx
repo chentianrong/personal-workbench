@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import 'github-markdown-css/github-markdown-light.css';
 import { all, api, ApiError, attachmentUrl, endpoints, upload, type Attachment, type Entry, type Kind, type Project, type Tag, type Task } from './api';
 import { Empty, ErrorLine, Icon, IconButton, labels, priorities, statuses, useResource } from './shared';
 
@@ -38,7 +39,8 @@ function Markdown({body, files}: {body: string; files: Attachment[]}) {
   useEffect(() => {
     const control = new AbortController();
     const urls: string[] = [];
-    const container = element.current!;
+    const container = element.current;
+    if (!container) return;
     container.innerHTML = html;
     for (const replace of container.querySelectorAll('span[data-source]')) {
       const src = replace.getAttribute('data-source') ?? '';
@@ -77,7 +79,7 @@ function Markdown({body, files}: {body: string; files: Attachment[]}) {
       else if (!href.startsWith('#')) link.removeAttribute('href');
     }
   }, [html, files]);
-  return <div class="markdown" ref={element}/>;
+  return body.trim() ? <div class="markdown-body markdown" ref={element}/> : <Empty>暂无内容</Empty>;
 }
 
 export function Editor({detail, projects, tags, close, refresh, onProjectRemoved}: {
@@ -86,10 +88,14 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
   const dialog = useRef<HTMLDialogElement>(null);
   const confirmDialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const originalDraft = useRef<Draft>();
+  const backdropPressed = useRef(false);
   const [selectedTag, setSelectedTag] = useState('');
   const id = detail.kind === 'tag' ? selectedTag : detail.id;
   const path = endpoints[detail.kind] + (id ? '/' + id : '');
   const entry = detail.kind === 'note' || detail.kind === 'bookmark';
+  const hasContent = detail.kind === 'task' || detail.kind === 'note';
+  const contentField = detail.kind === 'task' ? 'description' : 'body';
   const key = path;
   const record = useResource(signal => id ? api<RecordData>(path, {signal}) : Promise.resolve(null), key);
   const [draft, setDraft] = useState(() => draftFor(detail));
@@ -97,7 +103,8 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
   const [ready, setReady] = useState('');
   const [error, setError] = useState<unknown>();
   const [saving, setSaving] = useState(false);
-  const [view, setView] = useState(false);
+  const [view, setView] = useState(!!id);
+  const [width, setWidth] = useState(50);
   const [confirmation, confirm] = useState<Confirmation>();
   const [filesVersion, fileChanged] = useState(0);
   const [progress, setProgress] = useState<number>();
@@ -114,13 +121,18 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const el = dialog.current!;
     el.showModal();
-    return () => { el.close(); active?.focus(); };
+    return () => {
+      el.close();
+      queueMicrotask(() => { if (active?.isConnected) active.focus({preventScroll: true}); });
+    };
   }, []);
 
   useEffect(() => {
     if (record.data === undefined) return;
-    setDraft(draftFor(detail, record.data ?? undefined));
-    setSaved(record.data); setReady(key); setView(false); setError(undefined);
+    const initial = draftFor(detail, record.data ?? undefined);
+    originalDraft.current = initial;
+    setDraft(initial);
+    setSaved(record.data); setReady(key); setView(!!id); setError(undefined);
   }, [record.data, key]);
 
   useEffect(() => {
@@ -135,6 +147,22 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
 
   function value(field: Exclude<keyof Draft, 'tag_ids'>, text: string) {
     setDraft(current => ({...current, [field]: text}));
+  }
+
+  function requestClose() {
+    if (saving) return;
+    if (hasContent && ready === key && !archived && JSON.stringify(draft) !== JSON.stringify(originalDraft.current)) {
+      confirm({label: '放弃更改', message: '关闭后，本次未保存的更改将丢失。', action: async () => close()});
+    } else close();
+  }
+
+  function outside(event: MouseEvent) {
+    const bounds = dialog.current!.getBoundingClientRect();
+    return event.target === dialog.current && (event.clientX < bounds.left || event.clientX >= bounds.right);
+  }
+
+  function resize(percent: number) {
+    setWidth(Math.min(90, Math.max(35, percent)));
   }
 
   function updateFiles() { fileChanged(n => n + 1); }
@@ -190,10 +218,30 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
   }
   const projectChoices = {'': '无所属项目', ...Object.fromEntries(projects.filter(p => !p.archived_at || p.id === draft.project_id).map(p => [p.id, p.name]))};
 
-  return <><dialog class="drawer" ref={dialog} aria-labelledby="dialog-title" onCancel={event => {
-    event.preventDefault(); if (!saving) close();
-  }}>
-    <div class="dialog-head"><h2 id="dialog-title">{title}</h2><IconButton icon="x" label="关闭" onClick={close} disabled={saving}/></div>
+  return <><dialog class={'drawer' + (hasContent ? ' content-drawer' : '')} ref={dialog}
+    style={hasContent ? {'--drawer-width': width + 'vw'} : undefined} aria-labelledby="dialog-title"
+    onCancel={event => {event.preventDefault(); requestClose();}}
+    onPointerDown={event => {backdropPressed.current = event.button === 0 && outside(event);}}
+    onPointerCancel={() => {backdropPressed.current = false;}}
+    onClick={event => {
+      if (hasContent && backdropPressed.current && outside(event)) requestClose();
+      backdropPressed.current = false;
+    }}>
+    {hasContent && <div class="drawer-handle" role="separator" tabIndex={0} aria-label="调整详情宽度"
+      aria-orientation="vertical" aria-valuemin={35} aria-valuemax={90} aria-valuenow={Math.round(width)}
+      onPointerDown={event => {
+        if (event.button !== 0) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(100 * (1 - event.clientX / window.innerWidth));
+      }}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        resize(width + (event.key === 'ArrowLeft' ? 5 : -5));
+      }}/>}
+    <div class="dialog-head"><h2 id="dialog-title">{title}</h2><IconButton icon="x" label="关闭" onClick={requestClose} disabled={saving}/></div>
     <div class="dialog-work">
       {detail.kind === 'tag' && <label class="field">标签<select value={selectedTag} onChange={event => setSelectedTag(event.currentTarget.value)}>
         <option value="">新建标签</option>{tags.map(tag => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
@@ -204,15 +252,25 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
         <form onSubmit={event => { event.preventDefault(); if (!saving) void run(save); }}>
           <fieldset class="data-fields" disabled={saving || archived}>
             {input('title', detail.kind === 'project' ? '项目名称' : detail.kind === 'tag' ? '标签名称' : '标题')}
-            {(detail.kind === 'project' || detail.kind === 'task') && <label class="field">描述<textarea name="description"
+            {detail.kind === 'project' && <label class="field">描述<textarea name="description"
               value={draft.description} onInput={event => value('description', event.currentTarget.value)}/></label>}
             {(entry || detail.kind === 'task') && selectField('project_id', '所属项目', projectChoices)}
             {detail.kind === 'task' && <><div class="field-grid">{selectField('status', '状态', statuses)}
               {selectField('priority', '优先级', priorities)}</div>{input('due_date', '截止日期', 'date')}</>}
             {detail.kind === 'bookmark' && input('url', '地址', 'url')}
+            {hasContent && <section class="content-field" aria-labelledby="content-label">
+              <div class="content-head"><h3 id="content-label">内容</h3>
+                {!archived && <button type="button" class="button" onClick={() => setView(view => !view)}>
+                  <Icon name={view ? 'file-text' : 'eye'}/>{view ? '编辑' : '预览'}
+                </button>}
+              </div>
+              {view || archived ? <Markdown body={draft[contentField]} files={detail.kind === 'note' ? files ?? noFiles : noFiles}/>
+                : <textarea name={contentField} aria-labelledby="content-label" aria-invalid={fields.includes(contentField)}
+                  value={draft[contentField]} onInput={event => value(contentField, event.currentTarget.value)}/>}
+            </section>}
             {entry && <>
-              {detail.kind !== 'note' || !view ? <label class="field">{detail.kind === 'note' ? 'Markdown' : '备注'}<textarea name="body"
-                aria-invalid={fields.includes('body')} value={draft.body} onInput={event => value('body', event.currentTarget.value)}/></label> : null}
+              {detail.kind === 'bookmark' && <label class="field">备注<textarea name="body"
+                aria-invalid={fields.includes('body')} value={draft.body} onInput={event => value('body', event.currentTarget.value)}/></label>}
               {tags.length > 0 && <fieldset class="tag-picker"><legend>标签</legend>{tags.map(tag => <label key={tag.id}>
                 <input type="checkbox" checked={draft.tag_ids.includes(tag.id)} onChange={event => {
                   const checked = event.currentTarget.checked;
@@ -226,12 +284,6 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
         </form>
         {detail.kind === 'bookmark' && saved && /^https?:\/\//i.test((saved as Entry).url ?? '') &&
           <a href={(saved as Entry).url!} target="_blank" rel="noopener noreferrer">打开书签</a>}
-        {detail.kind === 'note' && <>
-          <button type="button" class="button preview-action" aria-pressed={view} onClick={() => setView(old => !old)}>
-            <Icon name="eye"/>{view ? '返回编辑' : '预览 Markdown'}
-          </button>
-          {view && <Markdown body={draft.body} files={files ?? noFiles}/>}
-        </>}
         {saved && (detail.kind === 'project' || !archived) && <div class="form-actions">
           <button type="button" class="button danger" onClick={remove} disabled={saving}>{detail.kind === 'project' ? '移除项目' : '删除'}</button>
           {detail.kind === 'project' && <button type="button" class="button" disabled={saving} onClick={() => void run(async () => {
@@ -245,8 +297,9 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
           {files?.map(file => <div class="attachment" key={file.id}>
             <Icon name="paperclip"/><a href={attachmentUrl(file.id)}>{file.filename}</a>
             {!archived && <>{detail.kind === 'note' && <IconButton icon="paperclip" label={'插入附件引用 ' + file.filename}
-              onClick={() => {
-                if (detail.kind === 'note') setDraft(old => ({...old, body: old.body + '\n\n![' + file.filename.replace(/[\[\]\\]/g, '') + '](attachment:' + file.id + ')'}));
+              disabled={saving} onClick={() => {
+                setDraft(old => ({...old, body: old.body + '\n\n![' + file.filename.replace(/[\[\]\\]/g, '') + '](attachment:' + file.id + ')'}));
+                setView(false);
               }}/> }
               <IconButton icon="trash-2" label={'删除附件 ' + file.filename} disabled={saving} onClick={() => confirm({
                 label: '删除附件', message: '将永久删除「' + file.filename + '」。', action: async () => {
@@ -278,7 +331,11 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
   <dialog class="confirm" ref={confirmDialog} aria-labelledby="confirm-title" onCancel={event => { event.preventDefault(); confirm(undefined); }}>
     {confirmation && <><h2 id="confirm-title">{confirmation.label}</h2><p>{confirmation.message}</p>
       <div class="form-actions"><button type="button" class="button" autoFocus onClick={() => confirm(undefined)}>取消</button>
-        <button type="button" class="button danger" onClick={() => { confirm(undefined); void run(confirmation.action); }}>{confirmation.label}</button>
+        <button type="button" class="button danger" onClick={() => {
+          confirmDialog.current?.close();
+          confirm(undefined);
+          void run(confirmation.action);
+        }}>{confirmation.label}</button>
       </div></>}
   </dialog></>;
 }

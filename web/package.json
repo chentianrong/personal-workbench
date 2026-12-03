@@ -10,6 +10,7 @@
   "dependencies": {
     "marked": "^16.4.1",
     "dompurify": "^3.3.0",
+    "github-markdown-css": "^5.9.0",
     "preact": "^10.29.0",
     "swagger-ui-dist": "^5.36.0"
   },
