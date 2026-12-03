@@ -38,6 +38,8 @@
 ## 6. 安装与发行验收
 
 - [x] 6.1 配置锁定的前端构建、静态资产打包与 wheel 和 sdist 构建。检查包内 Web 和 API 文档资源，从 sdist 在无 Node.js 的环境重建并安装 wheel。
-- [ ] 6.2 从真实 wheel 在 Windows、Linux、macOS 与 CPython 3.11 至 3.14 的设计矩阵验收。记录实际通过的组合，覆盖无 Node.js 安装、含空格及非 ASCII 的路径、默认路径、端口冲突、重启持久化和离线资源。
-- [ ] 6.3 跨平台恢复 Windows 生成的真实备份到 Linux 和 macOS，并从至少一个平台反向恢复到 Windows。比较中文标题、关联、版本和附件摘要。
+- [x] 6.2 从真实 wheel 在 Windows、Linux、macOS 与 CPython 3.11 至 3.14 的设计矩阵验收。记录实际通过的组合，覆盖无 Node.js 安装、含空格及非 ASCII 的路径、默认路径、端口冲突、重启持久化和离线资源。
+- [x] 6.3 跨平台恢复 Windows 生成的真实备份到 Linux 和 macOS，并从至少一个平台反向恢复到 Windows。比较中文标题、关联、版本和附件摘要。
 - [x] 6.4 提供 pip 和 wheel 安装、CLI、Python SDK 与 HTTP 调用示例，逐项从干净安装试跑。准备人工触发的 PyPI 发布流程，核对待发布 wheel 与直接安装产物的名称和摘要一致。
+
+验收提交为 `a81179a`。Windows、Ubuntu 和 macOS 各通过 CPython 3.11、3.12、3.13、3.14 的 wheel 安装验收。Windows 到 Ubuntu、Windows 到 macOS、Ubuntu 到 Windows 的备份恢复均通过，核对了业务记录 ID、中文内容、关联、版本和附件摘要。 [GitHub Actions 验收记录](https://github.com/chentianrong/personal-workbench/actions/runs/46844857264/attempts/2)
