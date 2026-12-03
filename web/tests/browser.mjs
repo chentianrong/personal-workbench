@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, expect } from '@playwright/test';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const prototypeFile = pathToFileURL(join(root, 'docs/2026-12-02/frontend/prototype.html'));
 let workspace, server, browser, url, today;
 const header = {'X-Workbench-Request': '1'};
 let logs = '';
@@ -60,8 +62,8 @@ after(async () => {
   if (workspace) await rm(workspace, {force: true, recursive: true, maxRetries: 5, retryDelay: 100});
 });
 
-async function pageAt(width, height, path = '/') {
-  const context = await browser.newContext({viewport: {width, height}, acceptDownloads: true});
+async function pageAt(width, height, path = '/', timezoneId = 'UTC') {
+  const context = await browser.newContext({viewport: {width, height}, acceptDownloads: true, timezoneId});
   await context.route('**/*', route => route.request().url().startsWith(url) || route.request().url().startsWith('blob:')
     ? route.continue() : route.abort());
   const page = await context.newPage();
@@ -71,22 +73,40 @@ async function pageAt(width, height, path = '/') {
 }
 
 test('desktop dashboard and navigation history', async () => {
+  const matching = await call('projects', 'POST', {name: '首页匹配项目'});
+  const unrelated = await call('projects', 'POST', {name: '首页其他项目'});
   const due = await call('tasks', 'POST', {title: '本日优先', due_date: today, priority: 'high'});
+  await call('tasks', 'POST', {title: '项目今日任务', project_id: matching.id, due_date: today});
   await call('tasks', 'POST', {title: '超期项目', due_date: '2000-01-01', status: 'in_progress', priority: 'medium'});
   await call('tasks', 'POST', {title: '已经完成', status: 'done'});
   const page = await pageAt(1440, 900);
   try {
     await expect(page.getByRole('heading', {name: '首页'})).toBeVisible();
-    await expect(page.getByText('今日到期')).toBeVisible();
-    await expect(page.getByText('未开始', {exact: true})).toBeVisible();
+    const ongoing = page.getByRole('region', {name: '进行中'});
+    const dueRow = ongoing.locator('article').filter({has: page.getByRole('button', {name: '本日优先', exact: true})});
+    await expect(dueRow.getByText('今日到期')).toBeVisible();
+    await expect(dueRow.getByText('未开始', {exact: true})).toBeVisible();
+    await expect(dueRow.locator('[data-kind="task"]')).toHaveText('任务');
+    await expect(ongoing.locator('article').filter({has: page.getByRole('button', {name: matching.name, exact: true})})
+      .locator('[data-kind="project"]')).toHaveText('项目');
     await expect(page.getByText('已经完成')).toHaveCount(0);
     await expect(page.locator('[data-priority="high"]')).toBeVisible();
     await expect(page.getByRole('region', {name: '截止日期月历'}).locator('.date-button')).not.toHaveCount(7);
     await page.getByRole('button', {name: '下个月'}).click();
     await page.getByRole('button', {name: '上个月'}).click();
     await page.getByRole('button', {name: today, exact: true}).click();
+    await expect(ongoing.getByRole('button', {name: unrelated.name})).toHaveCount(0);
+    await expect(ongoing.getByRole('button', {name: matching.name})).toBeVisible();
+    await expect(ongoing.locator('.group-head span')).toHaveText('3');
     await expect(page.getByRole('button', {name: '超期项目', exact: true})).toHaveCount(0);
     await page.getByRole('button', {name: '全部', exact: true}).click();
+    await expect(ongoing.getByRole('button', {name: unrelated.name})).toBeVisible();
+    await ongoing.getByRole('button', {name: matching.name}).click();
+    await expect(page.getByRole('heading', {name: matching.name})).toBeVisible();
+    await page.getByRole('button', {name: '返回上一页'}).click();
+    await ongoing.getByRole('button', {name: '本日优先', exact: true}).click();
+    await expect(page.getByRole('dialog', {name: '任务详情'})).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(page.getByRole('button', {name: '超期项目', exact: true})).toBeVisible();
     await page.getByRole('textbox', {name: '快速添加任务'}).fill('键盘录入');
     await page.getByRole('textbox', {name: '快速添加任务'}).press('Enter');
@@ -113,6 +133,7 @@ test('project, read-only archive, and retaining a changed draft', async () => {
   const project = await call('projects', 'POST', {name: '可归档项目'});
   const task = await call('tasks', 'POST', {title: '并发编辑'});
   const note = await call('notes', 'POST', {title: '项目文件', project_id: project.id});
+  const completed = await call('tasks', 'POST', {title: '项目已完成任务', project_id: project.id, status: 'done'});
   const page = await pageAt(1024, 768, '/tasks');
   try {
     await page.getByRole('button', {name: '并发编辑', exact: true}).click();
@@ -128,9 +149,24 @@ test('project, read-only archive, and retaining a changed draft', async () => {
     const changed = await call('tasks/' + task.id);
     assert.equal(changed.project_id, project.id);
     await page.goto(url + '/projects/' + project.id);
+    await expect(page.getByRole('button', {name: '未完成', exact: true})).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', {name: '我的草稿', exact: true})).toBeVisible();
+    await page.getByRole('button', {name: '已完成', exact: true}).click();
+    await expect(page.getByRole('button', {name: completed.title, exact: true})).toBeVisible();
+    await expect(page.getByRole('button', {name: '我的草稿', exact: true})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: '已经完成', exact: true})).toHaveCount(0);
+    await page.getByRole('button', {name: '知识库', exact: true}).click();
+    await page.goBack();
+    await expect(page.getByRole('button', {name: '已完成', exact: true})).toHaveAttribute('aria-pressed', 'true');
     await page.getByRole('button', {name: '项目操作'}).click();
     await page.getByRole('button', {name: '归档项目', exact: true}).click();
     await expect(page.getByText('已归档 · 只读')).toBeVisible();
+    for (const [tab, title] of [['未完成', '我的草稿'], ['已完成', completed.title]]) {
+      await page.getByRole('button', {name: tab, exact: true}).click();
+      await page.getByRole('button', {name: title, exact: true}).click();
+      await expect(page.getByRole('dialog', {name: '任务详情'}).getByLabel('标题', {exact: true})).toBeDisabled();
+      await page.keyboard.press('Escape');
+    }
     await page.getByRole('button', {name: '资料', exact: true}).click();
     await page.getByRole('button', {name: note.title, exact: true}).click();
     await expect(page.getByLabel('标题', {exact: true})).toBeDisabled();
@@ -141,7 +177,7 @@ test('project, read-only archive, and retaining a changed draft', async () => {
     await expect(page.locator('main').getByText('已归档 · 只读')).toHaveCount(0);
     await page.getByRole('button', {name: '项目操作'}).click();
     await page.getByRole('button', {name: '移除项目', exact: true}).click();
-    await expect(page.getByRole('dialog', {name: '移除项目'})).toContainText('1 项任务将成为独立任务');
+    await expect(page.getByRole('dialog', {name: '移除项目'})).toContainText('2 项任务将成为独立任务');
     await page.getByRole('dialog', {name: '移除项目'}).getByRole('button', {name: '移除项目'}).click();
     await expect(page).toHaveURL(url + '/projects');
     assert.equal((await call('notes/' + note.id)).project_id, null);
@@ -159,16 +195,19 @@ test('mobile, notes, search, attachments, and settings', async () => {
     await page.getByLabel('标签', {exact: true}).selectOption(tag.id);
     await page.getByRole('button', {name: note.title, exact: true}).click();
     await expect(page.getByLabel('标题', {exact: true})).toBeVisible();
+    await expect(page.locator('.markdown h1')).toHaveText('月报');
+    assert.equal((await page.locator('.content-drawer').boundingBox()).width, 390);
     await page.locator('.drawer input[type=file]').setInputFiles({name: '预览.png', mimeType: 'image/png',
       buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB0sAAAAASUVORK5CYII=', 'base64')});
     await expect(page.getByRole('link', {name: '预览.png'})).toBeVisible();
     await page.getByRole('button', {name: '插入附件引用 预览.png'}).click();
-    await page.getByRole('button', {name: '预览 Markdown'}).click();
+    await page.getByRole('button', {name: '预览', exact: true}).click();
     await expect(page.locator('.markdown img')).toHaveAttribute('src', /^blob:/);
     const download = page.waitForEvent('download');
-    await page.getByRole('link', {name: '预览.png'}).click();
+    await page.locator('.attachments').getByRole('link', {name: '预览.png'}).click();
     assert.equal((await download).suggestedFilename(), '预览.png');
     await page.keyboard.press('Escape');
+    await page.getByRole('dialog', {name: '放弃更改'}).getByRole('button', {name: '放弃更改'}).click();
     await expect(page.getByRole('button', {name: note.title, exact: true})).toBeFocused();
     await page.getByRole('button', {name: '搜索工作台'}).click();
     await page.getByRole('searchbox').fill('月报');
@@ -176,17 +215,186 @@ test('mobile, notes, search, attachments, and settings', async () => {
     await expect(page.getByRole('button', {name: note.title, exact: true})).toBeVisible();
     await page.getByRole('button', {name: '打开导航'}).click();
     await page.getByRole('button', {name: '设置', exact: true}).click();
+    await page.getByLabel('IANA 时区').fill('invalid/timezone');
+    await page.getByRole('button', {name: '保存时区'}).click();
+    await expect(page.getByRole('alert')).toContainText('IANA 时区');
     await page.getByLabel('IANA 时区').fill('Asia/Shanghai');
     await page.getByRole('button', {name: '保存时区'}).click();
     await expect(page.getByText('已保存', {exact: true})).toBeVisible();
     assert.equal((await call('settings')).timezone, 'Asia/Shanghai');
-    const response = await fetch(url + '/api/v1/backups', {method: 'POST', headers: header});
-    const bytes = Buffer.from(await response.arrayBuffer());
-    await page.getByLabel('备份文件').setInputFiles({name: 'backup.zip', mimeType: 'application/zip', buffer: bytes});
+    await page.evaluate(() => { window.showSaveFilePicker = undefined; });
+    const backupDownload = page.waitForEvent('download');
+    await page.getByRole('button', {name: '下载备份'}).click();
+    const backup = await backupDownload;
+    assert.equal(backup.suggestedFilename(), 'procat-backup.zip');
+    const longName = 'procat-' + 'very-long-backup-name-'.repeat(6) + '.zip';
+    const bytes = await (await backup.createReadStream()).toArray();
+    await page.getByLabel('备份文件').setInputFiles({name: longName, mimeType: 'application/zip', buffer: Buffer.concat(bytes)});
+    await expect(page.getByText(longName, {exact: true})).toBeVisible();
     await page.getByRole('button', {name: '恢复到新目录'}).click();
     await expect(page.getByText(/procat workspace start --workspace/)).toBeVisible();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   } finally { await page.context().close(); }
+});
+
+test('desktop content preview, resize and discard confirmation', async () => {
+  const description = ['# 安装指南', '', '- 本地安装', '', '> 离线阅读', '', '| 项目 | 状态 |',
+    '| --- | --- |', '| SDK | 就绪 |', '', '~~~sh', 'procat --help', '~~~', '',
+    '[文档](https://example.com)', '', '![远程图](https://example.com/demo.png)', '',
+    '<script>window.invalidContent = true</script>'].join('\n');
+  const task = await call('tasks', 'POST', {title: '内容预览验证', description});
+  const page = await pageAt(1280, 800, '/tasks');
+  try {
+    const opener = page.getByRole('button', {name: task.title, exact: true});
+    await opener.click();
+    const drawer = page.getByRole('dialog', {name: '任务详情'});
+    const content = drawer.getByRole('region', {name: '内容'});
+    await expect(content.getByRole('heading', {name: '安装指南'})).toBeVisible();
+    await expect(content.locator('ul, blockquote, table, pre')).toHaveCount(4);
+    await expect(content.getByRole('link', {name: '远程图'})).toHaveAttribute('href', 'https://example.com/demo.png');
+    await expect(content.locator('img, script')).toHaveCount(0);
+    const handle = drawer.getByRole('separator');
+    const initial = await drawer.boundingBox();
+    assert.equal(initial.width, 640);
+    await page.mouse.move(initial.x + 5, 200);
+    await page.mouse.down();
+    await page.mouse.move(480, 200, {steps: 5});
+    await page.mouse.up();
+    await expect(handle).toHaveAttribute('aria-valuenow', '63');
+    await handle.press('ArrowRight');
+    await expect(handle).toHaveAttribute('aria-valuenow', '58');
+    await content.getByRole('button', {name: '编辑'}).click();
+    const editor = content.getByRole('textbox', {name: '内容'});
+    await expect(editor).toHaveValue(description);
+    await editor.fill('## 当前草稿');
+    await content.getByRole('button', {name: '预览'}).click();
+    await expect(content.getByRole('heading', {name: '当前草稿'})).toBeVisible();
+    await page.mouse.click(30, 200);
+    await page.getByRole('dialog', {name: '放弃更改'}).getByRole('button', {name: '取消'}).click();
+    await expect(content.getByRole('heading', {name: '当前草稿'})).toBeVisible();
+    await content.getByRole('button', {name: '编辑'}).click();
+    await expect(editor).toHaveValue('## 当前草稿');
+    await drawer.getByRole('button', {name: '保存', exact: true}).click();
+    await opener.click();
+    await expect(content.getByRole('heading', {name: '当前草稿'})).toBeVisible();
+    await page.mouse.click(30, 200);
+    await expect(opener).toBeFocused();
+    await page.getByRole('button', {name: '新建任务'}).click();
+    await expect(page.getByRole('dialog', {name: '新建任务'}).getByRole('textbox', {name: '内容'})).toBeVisible();
+  } finally { await page.context().close(); }
+});
+
+test('archive timestamps follow workspace timezone and current lifecycle event', async () => {
+  const task = await call('tasks', 'POST', {title: '归档时钟任务', status: 'done'});
+  const project = await call('projects', 'POST', {name: '归档时钟项目'});
+  const archived = await call('projects/' + project.id + '/archive', 'POST', undefined, project.revision);
+  const settings = await call('settings');
+  const instant = new Date(task.completed_at);
+  const timezone = instant.getUTCHours() < 12 ? 'Pacific/Honolulu' : 'Pacific/Kiritimati';
+  const otherZone = timezone === 'Pacific/Honolulu' ? 'Pacific/Kiritimati' : 'Pacific/Honolulu';
+  await call('settings', 'PATCH', {timezone}, settings.revision);
+  const page = await pageAt(1280, 800, '/archive', otherZone);
+  try {
+    const fmt = new Intl.DateTimeFormat('zh-CN', {timeZone: timezone, dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23'});
+    const taskRow = page.locator('article').filter({has: page.getByRole('button', {name: task.title, exact: true})});
+    await expect(taskRow.locator('time')).toHaveText(fmt.format(instant));
+    await expect(taskRow.locator('time')).toHaveAttribute('datetime', task.completed_at);
+    await taskRow.getByRole('button', {name: '重新打开 ' + task.title}).click();
+    await expect(taskRow).toHaveCount(0);
+    const reopened = await call('tasks/' + task.id);
+    const recompleted = await call('tasks/' + task.id, 'PATCH', {status: 'done'}, reopened.revision);
+    assert.notEqual(recompleted.completed_at, task.completed_at);
+    await page.reload();
+    await expect(taskRow.locator('time')).toHaveAttribute('datetime', recompleted.completed_at);
+    await page.getByRole('button', {name: '归档项目', exact: true}).click();
+    const projectRow = page.locator('article').filter({has: page.getByRole('button', {name: project.name, exact: true})});
+    await expect(projectRow.locator('time')).toHaveText(fmt.format(new Date(archived.archived_at)));
+    const restored = await call('projects/' + project.id + '/restore', 'POST', undefined, archived.revision);
+    const rearchived = await call('projects/' + project.id + '/archive', 'POST', undefined, restored.revision);
+    assert.notEqual(rearchived.archived_at, archived.archived_at);
+    await page.reload();
+    await expect(projectRow.locator('time')).toHaveAttribute('datetime', rearchived.archived_at);
+    const tasksUrl = '**/api/v1/tasks?**';
+    await page.route(tasksUrl, async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const record = data.items.find(item => item.id === task.id);
+      if (record) record.completed_at = null;
+      await route.fulfill({response, json: data});
+    });
+    await page.getByRole('button', {name: '归档任务', exact: true}).click();
+    await expect(taskRow).toContainText('归档时间未知');
+  } finally {
+    await page.context().close();
+    const latest = await call('settings');
+    await call('settings', 'PATCH', {timezone: settings.timezone}, latest.revision);
+  }
+});
+
+test('local prototype mirrors desktop and mobile interactions offline', {
+  skip: !existsSync(prototypeFile) && 'Local prototype is outside the tracked files',
+}, async () => {
+  const context = await browser.newContext({viewport: {width: 1280, height: 800}, offline: true, acceptDownloads: true});
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  try {
+    await page.goto(prototypeFile.href);
+    const ongoing = page.getByRole('region', {name: '进行中'});
+    await expect(ongoing.locator('[data-kind="task"].type-tag').first()).toHaveText('任务');
+    const project = ongoing.locator('.record-row').getByRole('button', {name: '工作台 SDK'});
+    await expect(project).toBeVisible();
+    await page.locator('.date-button[data-day="2026-12-04"]').click();
+    await expect(project).toHaveCount(0);
+    await page.getByRole('button', {name: '查看全部日期', exact: true}).click();
+    await project.click();
+    await expect(page.getByRole('button', {name: '未完成', exact: true})).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', {name: '已完成', exact: true}).click();
+    await expect(page.getByRole('button', {name: '整理首版范围', exact: true})).toBeVisible();
+    await page.getByRole('button', {name: '知识库', exact: true}).click();
+    await page.goBack();
+    await expect(page.getByRole('button', {name: '已完成', exact: true})).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', {name: '资料', exact: true}).click();
+    await page.getByRole('button', {name: 'SDK 首版接口约定'}).click();
+    const drawer = page.getByRole('dialog', {name: '笔记详情'});
+    await expect(drawer.getByRole('heading', {name: '接口约定', exact: true})).toBeVisible();
+    const initial = await drawer.boundingBox();
+    assert.equal(initial.width, 640);
+    await page.mouse.move(initial.x + 5, 200);
+    await page.mouse.down();
+    await page.mouse.move(492, 200, {steps: 3});
+    await page.mouse.up();
+    assert.ok((await drawer.boundingBox()).width > initial.width);
+    await drawer.getByRole('button', {name: '编辑', exact: true}).click();
+    await drawer.getByRole('textbox', {name: '内容'}).fill('# 本地预览');
+    await drawer.getByRole('button', {name: '预览', exact: true}).click();
+    await expect(drawer.getByRole('heading', {name: '本地预览'})).toBeVisible();
+    await page.mouse.click(35, 200);
+    await page.getByRole('dialog', {name: '放弃更改'}).getByRole('button', {name: '取消'}).click();
+    await expect(drawer.getByRole('heading', {name: '本地预览'})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', {name: '放弃更改'}).getByRole('button', {name: '放弃更改'}).click();
+    await page.getByRole('button', {name: '归档', exact: true}).click();
+    await expect(page.locator('.archive-time time').first()).toBeVisible();
+    await page.getByRole('button', {name: '归档项目', exact: true}).click();
+    await expect(page.locator('.archive-time time').first()).toBeVisible();
+    await page.getByRole('button', {name: '设置', exact: true}).click();
+    await page.setViewportSize({width: 390, height: 844});
+    await expect(page.getByRole('heading', {name: '数据目录'})).toBeVisible();
+    await page.getByLabel('IANA 时区').fill('UTC');
+    await page.getByRole('button', {name: '保存时区'}).click();
+    await expect(page.getByText('已保存', {exact: true})).toBeVisible();
+    const downloaded = page.waitForEvent('download');
+    await page.getByRole('button', {name: '下载示例备份'}).click();
+    const backup = await downloaded;
+    await page.getByLabel('备份文件').setInputFiles({
+      name: backup.suggestedFilename(), mimeType: 'application/json',
+      buffer: Buffer.concat(await (await backup.createReadStream()).toArray()),
+    });
+    await expect(page.locator('#backup-filename')).toHaveText(backup.suggestedFilename());
+    await page.getByRole('button', {name: '恢复到新目录'}).click();
+    await expect(page.getByText(/personal-workbench serve --data-dir/)).toBeVisible();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  } finally { await context.close(); }
 });
 
 test('offline API docs can issue a write', async () => {

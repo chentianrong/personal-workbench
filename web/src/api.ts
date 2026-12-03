@@ -4,7 +4,7 @@ export type EntryKind = 'note' | 'bookmark';
 export type Kind = 'task' | 'project' | EntryKind | 'tag';
 export interface RecordBase { id: string; revision: number; updated_at: string }
 export interface Project extends RecordBase { name: string; description: string; archived_at: string | null; task_count: number; entry_count: number }
-export interface Task extends RecordBase { title: string; description: string; project_id: string | null; status: Status; priority: Priority; due_date: string | null }
+export interface Task extends RecordBase { title: string; description: string; project_id: string | null; status: Status; priority: Priority; due_date: string | null; completed_at: string | null }
 export interface Entry extends RecordBase { kind: EntryKind; title: string; body: string; url: string | null; project_id: string | null; tag_ids: string[] }
 export interface Tag extends RecordBase { name: string }
 export interface Attachment { id: string; filename: string; size_bytes: number }
