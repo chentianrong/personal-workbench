@@ -39,7 +39,7 @@ def workspace(tmp_path, command):
     url = f"http://127.0.0.1:{port}"
     process = subprocess.Popen(
         [sys.executable, "-c", "import sys; from personal_workbench.cli import main; sys.exit(main())",
-         "serve", "--port", str(port), "--data-dir", str(path), "--no-open"],
+         "serve", "--foreground", "--port", str(port), "--data-dir", str(path), "--no-open"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:

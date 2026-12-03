@@ -11,7 +11,9 @@ export function SettingsView({settings, refresh}: {settings: Settings; refresh: 
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState('');
   const [restoreFile, setRestoreFile] = useState<File>();
-  const [restored, setRestored] = useState('');
+  const [restored, setRestored] = useState<{data_dir: string; id: string}>();
+  const [stopError, setStopError] = useState<unknown>();
+  const [stopping, setStopping] = useState(false);
   useEffect(() => setRevision(settings.revision), [settings.revision]);
 
   async function download() {
@@ -41,14 +43,26 @@ export function SettingsView({settings, refresh}: {settings: Settings; refresh: 
   }
   async function restore() {
     if (!restoreFile) return;
-    setBusy('restore'); setRestoreError(undefined); setRestored('');
+    setBusy('restore'); setRestoreError(undefined); setRestored(undefined);
     try {
       const data = new FormData();
       data.set('file', restoreFile);
-      const result = await api<{data_dir: string}>('restores', {method: 'POST', data});
-      setRestored(result.data_dir);
+      const result = await api<{data_dir: string; id: string}>('restores', {method: 'POST', data});
+      setRestored(result);
     } catch (error) { setRestoreError(error); }
     finally { setBusy(''); }
+  }
+
+  async function stop() {
+    if (!window.confirm('退出工作台？当前工作台的所有页面都会断开连接。')) return;
+    setBusy('stop'); setStopError(undefined);
+    try {
+      await api('workspace/stop', {method: 'POST'});
+      setStopping(true);
+    } catch (error) {
+      setStopError(error);
+      setBusy('');
+    }
   }
 
   return <><section class="settings-section">
@@ -78,7 +92,12 @@ export function SettingsView({settings, refresh}: {settings: Settings; refresh: 
         onChange={event => setRestoreFile(event.currentTarget.files?.[0])}/></label>
       <button class="button" disabled={!!busy || !restoreFile}><Icon name="upload"/>{busy === 'restore' ? '正在恢复…' : '恢复到新目录'}</button>
     </form><ErrorLine error={restoreError}/>
-    {restored && <div class="note" role="status"><p>已恢复到 <code>{restored}</code></p>
-      <code>personal-workbench serve --data-dir "{restored}"</code></div>}
+    {restored && <div class="note" role="status"><p>已恢复到 <code>{restored.data_dir}</code></p>
+      <code>procat workspace start --workspace "{restored.id}" --open</code></div>}
+  </section><section class="settings-section">
+    <h2>运行状态</h2>
+    <button class="button" disabled={!!busy} onClick={() => void stop()}>退出工作台</button>
+    {stopping && <p role="status">已请求退出，可以关闭此页面。</p>}
+    <ErrorLine error={stopError}/>
   </section></>;
 }

@@ -40,7 +40,7 @@ def serve(path):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    args = ["serve", "--no-open", "--data-dir", str(path), "--port", str(port)]
+    args = ["serve", "--foreground", "--no-open", "--data-dir", str(path), "--port", str(port)]
     with subprocess.Popen([sys.executable, "-m", "personal_workbench", *args], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, encoding="utf-8", errors="replace") as server:
         try:
@@ -135,6 +135,15 @@ def exercise_agent():
             assert sorted((first["reused"], second["reused"])) == [False, True]
             ready = procat("workspace", "status", *target, "--json")
             assert ready["status"] == "ready"
+            from personal_workbench.agent_http import HttpClient, ProCatError
+            wrong = HttpClient(ready["url"])
+            wrong.workspace_id = "00000000-0000-0000-0000-000000000000"
+            try:
+                wrong.request("POST", "/workspace/stop")
+            except ProCatError as exc:
+                assert exc.code == "workspace_mismatch"
+            else:
+                raise AssertionError("Shutdown accepted the wrong workspace ID.")
             note_payload = root / "笔记.json"
             text = "今天天气不错，调研 Transformer"
             note_payload.write_text(json.dumps({"title": "调研 Transformer", "body": text}, ensure_ascii=False),
@@ -153,6 +162,22 @@ def exercise_agent():
             readback = procat(*target, "get", "tasks", task["id"])
             assert readback["project_id"] is None and readback["due_date"] == tomorrow and readback["title"] == "爬山"
             assert "## 进行中" in procat(*target, "weekly")["body"]
+            stop = ("workspace", "stop", *target, "--json")
+            stopped = procat(*stop)
+            assert stopped["status"] == "stopped" and not stopped["already_stopped"]
+            assert procat(*stop)["already_stopped"]
+            assert procat("workspace", "status", *target)["status"] == "stopped"
+            assert procat(*start)["status"] == "ready"
+            assert procat(*target, "get", "notes", note["id"])["body"] == text
+            HttpClient(procat("workspace", "status", *target)["url"]).request("POST", "/workspace/stop")
+            assert procat(*stop)["status"] == "stopped"
+            with socket.socket() as free_port:
+                free_port.bind(("127.0.0.1", 0))
+                port = free_port.getsockname()[1]
+            launched = command("serve", "--port", port, "--no-open", "--data-dir", data, env=env)
+            assert launched.stdout.strip() == f"http://127.0.0.1:{port}"
+            assert procat("workspace", "status", *target)["status"] == "ready"
+            assert procat(*stop)["status"] == "stopped"
         finally:
             from personal_workbench.lifecycle import read_state
             runtime = read_state(index / f"{workspace_id}.json")

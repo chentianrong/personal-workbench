@@ -278,18 +278,21 @@ def parser():
     root.add_argument("--version", action="version", version=f"procat {version('personal-workbench')}")
     root.add_argument("--workspace", help="Workspace ID from procat workspace list --json.")
     commands = root.add_subparsers(dest="command", required=True)
-    workspace = commands.add_parser("workspace", help="Discover, inspect, initialize, or start workspaces.")
+    workspace = commands.add_parser("workspace", help="Discover, inspect, initialize, start, or stop workspaces.")
     actions = workspace.add_subparsers(dest="action", required=True)
     for action, description in (
         ("list", "List discovered local workspaces."),
         ("status", "Inspect one workspace or identify available candidates."),
         ("init", "Initialize or reuse the configured default workspace."),
         ("start", "Start an existing workspace and wait until it is ready."),
+        ("stop", "Safely stop the selected workspace and wait for shutdown."),
     ):
         command = actions.add_parser(action, help=description, description=description)
         command.add_argument("--json", action="store_true", help="Return structured JSON (the default).")
-        if action in ("status", "start"):
-            command.add_argument("--workspace", required=action == "start", help="ID from workspace list.")
+        if action in ("status", "start", "stop"):
+            command.add_argument("--workspace", required=action != "status", help="ID from workspace list.")
+        if action == "start":
+            command.add_argument("--open", action="store_true", help="Open the ready workspace in the browser.")
     record_commands = {
         "list": "List records, following all pages unless --page is set.",
         "resolve": "Find records by exact name or title.",
