@@ -32,7 +32,7 @@ before(async () => {
     });
   });
   url = 'http://127.0.0.1:' + port;
-  const args = ['serve', '--port', String(port), '--no-open', '--data-dir', join(workspace, 'workspace')];
+  const args = ['serve', '--foreground', '--port', String(port), '--no-open', '--data-dir', join(workspace, 'workspace')];
   const python = process.env.PROCAT_PYTHON;
   server = python
     ? spawn(python, ['-c', 'from personal_workbench.cli import main; raise SystemExit(main())', ...args], {cwd: root})
@@ -184,7 +184,7 @@ test('mobile, notes, search, attachments, and settings', async () => {
     const bytes = Buffer.from(await response.arrayBuffer());
     await page.getByLabel('备份文件').setInputFiles({name: 'backup.zip', mimeType: 'application/zip', buffer: bytes});
     await page.getByRole('button', {name: '恢复到新目录'}).click();
-    await expect(page.getByText(/personal-workbench serve --data-dir/)).toBeVisible();
+    await expect(page.getByText(/procat workspace start --workspace/)).toBeVisible();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   } finally { await page.context().close(); }
 });
@@ -217,5 +217,21 @@ test('long lists restore scroll and load subsequent pages', async () => {
     await page.getByRole('button', {name: '返回上一页'}).click();
     await expect(page.getByRole('combobox', {name: '任务状态'})).toHaveValue('done');
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(1400);
+  } finally { await page.context().close(); }
+});
+
+test('exit from settings shuts down the server cleanly', async () => {
+  const page = await pageAt(1000, 800, '/settings');
+  try {
+    const exit = page.getByRole('button', {name: '退出工作台'});
+    page.once('dialog', dialog => dialog.dismiss());
+    await exit.click();
+    await expect(exit).toBeEnabled();
+    assert.equal((await call('health')).status, 'ready');
+    const exited = new Promise(resolve => server.once('exit', resolve));
+    page.once('dialog', dialog => dialog.accept());
+    await exit.click();
+    await expect(page.getByRole('status')).toHaveText('已请求退出，可以关闭此页面。');
+    assert.equal(await exited, 0);
   } finally { await page.context().close(); }
 });

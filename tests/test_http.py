@@ -104,13 +104,13 @@ def test_static_and_cli(tmp_path, clients, monkeypatch, capsys):
     with socket.socket() as occupied:
         occupied.bind(("127.0.0.1", 0))
         occupied.listen()
-        assert cli.main(["serve", "--port", str(occupied.getsockname()[1]), "--no-open"]) == 1
+        assert cli.main(["serve", "--foreground", "--port", str(occupied.getsockname()[1]), "--no-open"]) == 1
     assert "Try: personal-workbench serve --port" in capsys.readouterr().err
 
     with socket.socket() as chosen:
         chosen.bind(("127.0.0.1", 0))
         port = chosen.getsockname()[1]
-    args = ["serve", "--port", str(port), "--data-dir", str(workspace)]
+    args = ["serve", "--foreground", "--port", str(port), "--data-dir", str(workspace)]
     url = f"http://127.0.0.1:{port}"
     with subprocess.Popen([sys.executable, "-c", "from personal_workbench.cli import main; raise SystemExit(main())", *args, "--no-open"],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
@@ -160,7 +160,7 @@ def test_launch_opens_browser_after_server_ready(tmp_path, monkeypatch, capsys):
             await serve
 
     monkeypatch.setattr(uvicorn.Server, "serve", stop_after_open)
-    assert cli.main(["serve", "--port", str(port), "--data-dir", str(tmp_path)]) == 0
+    assert cli.main(["serve", "--foreground", "--port", str(port), "--data-dir", str(tmp_path)]) == 0
     assert result == [200]
     assert f"http://127.0.0.1:{port}" in capsys.readouterr().out
 

@@ -7,12 +7,12 @@ ProCat 是一个本机工作台。Web 界面、Python SDK 和 HTTP API 共用 SQ
 使用 Python 3.11 或更新版本。从 [GitHub Releases](https://github.com/chentianrong/personal-workbench/releases) 下载 wheel 和校验文件，核对 SHA-256 后安装。
 
 ```sh
-python -m pip install personal_workbench-0.2.0-py3-none-any.whl
+python -m pip install personal_workbench-0.2.1-py3-none-any.whl
 procat --version
 procat workspace list --json
 ```
 
-首次使用可运行 `procat workspace init --json`。从发现或初始化结果获取工作台 ID，运行 `procat workspace start --workspace "WORKSPACE_ID" --json`，然后打开返回的 `url`。离线 API 文档位于该地址的 `/docs`。
+首次使用可运行 `procat workspace init --json`。从发现或初始化结果获取工作台 ID，运行 `procat workspace start --workspace "WORKSPACE_ID" --open`，即可在浏览器中打开。服务会在后台常驻。可在设置页选择「退出工作台」，也可运行 `procat workspace stop --workspace "WORKSPACE_ID" --json`，等待服务安全退出。离线 API 文档位于工作台地址的 `/docs`。
 
 智能体可使用同一发行版的 [ProCat Skill](skills/procat/SKILL.md)。以下旧命令仍可使用。
 
@@ -24,6 +24,8 @@ personal-workbench restore ./procat.zip --into ./restored
 ```
 
 恢复命令打印新工作台的目录。使用该路径作为 `serve --data-dir` 的参数即可打开。数据目录也可通过 `PERSONAL_WORKBENCH_DATA_DIR` 设置。
+
+`personal-workbench serve` 默认在后台启动。需要在当前终端查看服务日志时，显式传入 `--foreground`。
 
 ## Python SDK
 

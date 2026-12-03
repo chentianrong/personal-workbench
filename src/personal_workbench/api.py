@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Respons
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile
 from starlette.exceptions import HTTPException
@@ -24,6 +25,7 @@ from .archives import build_archive
 from .errors import UploadTooLarge, ValidationError, WorkbenchError
 from .library import ATTACHMENT_LIMIT, CHUNK
 from .models import Attachment, Entry, Page, Priority, Project, SearchKind, SearchResult, Settings, Status, Tag, Task, View
+from .storage import Storage
 
 log = logging.getLogger("personal_workbench.http")
 MULTIPART_OVERHEAD = 1024 * 1024
@@ -282,7 +284,7 @@ async def from_upload(request, callback):
         return await run_in_threadpool(callback, upload)
 
 
-def create_app(wb: Workbench, *, port: int = 8765) -> FastAPI:
+def create_app(wb: Workbench, *, port: int = 8765, shutdown=None) -> FastAPI:
     app = FastAPI(title="ProCat", version=version("personal-workbench"), docs_url=None, redoc_url=None,
                   openapi_url="/api/v1/openapi.json")
     app.add_middleware(LocalRequests, port=port, workspace_id=wb.id)
@@ -320,6 +322,11 @@ def create_app(wb: Workbench, *, port: int = 8765) -> FastAPI:
     @router.get("/workspace")
     def workspace():
         return {"id": wb.id, "data_dir": str(wb.data_dir)}
+
+    if shutdown is not None:
+        @router.post("/workspace/stop", status_code=202, include_in_schema=False)
+        async def stop_workspace():
+            return JSONResponse({"status": "stopping"}, status_code=202, background=BackgroundTask(shutdown))
 
     @router.get("/settings", response_model=Settings)
     def settings(response: Response):
@@ -497,7 +504,7 @@ def create_app(wb: Workbench, *, port: int = 8765) -> FastAPI:
     async def upload_restore(request: Request):
         destination = wb.data_dir.parent / "personal-workbench-restores"
         result = await from_upload(request, lambda upload: Workbench.restore(upload.file, into=destination))
-        return {"data_dir": str(result)}
+        return {"data_dir": str(result), "id": Storage(result).metadata()[0]}
 
     app.include_router(router)
 

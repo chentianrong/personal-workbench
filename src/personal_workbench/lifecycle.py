@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+import webbrowser
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from .storage import Storage, resolve_directory
 DEFAULT_PORT = 8765
 DEFAULT_URL = f"http://127.0.0.1:{DEFAULT_PORT}"
 START_TIMEOUT = 15
+STOP_TIMEOUT = 25
 
 
 def registry():
@@ -192,13 +194,13 @@ def registry_lock(name):
     return root / f"{name}.lock"
 
 
-def start(candidate):
+def start(candidate, *, port=DEFAULT_PORT, fallback_port=True):
     workspace_id = candidate["id"]
-    with portalocker.Lock(registry_lock(workspace_id), mode="a", timeout=START_TIMEOUT + 5):
-        return start_locked(candidate)
+    with portalocker.Lock(registry_lock(workspace_id), mode="a", timeout=STOP_TIMEOUT + 5):
+        return start_locked(candidate, port, fallback_port)
 
 
-def start_locked(candidate):
+def start_locked(candidate, port, fallback_port):
     current = runtime(candidate)
     if current["status"] != "ready":
         try:
@@ -206,6 +208,8 @@ def start_locked(candidate):
         except ProCatError:
             pass
     if current["status"] == "ready":
+        if not fallback_port and HttpClient(current["url"]).port != port:
+            raise ProCatError("workspace_in_use", f"This workspace is already running at {current['url']}.")
         return {**current, "reused": True}
 
     directory = candidate["data_dir"]
@@ -224,12 +228,18 @@ def start_locked(candidate):
     launch = uuid4().hex
     deadline = time.time() + START_TIMEOUT
     remember(workspace_id, directory, launch=launch, deadline=deadline)
-    argv = [sys.executable, "-m", "personal_workbench.lifecycle", workspace_id, directory, launch]
+    executable = Path(sys.executable)
+    if os.name == "nt":
+        windowless = executable.with_name("pythonw.exe")
+        if windowless.is_file():
+            executable = windowless
+    argv = [str(executable), "-m", "personal_workbench.lifecycle", workspace_id, directory,
+            launch, str(port), "1" if fallback_port else "0"]
     process = None
     error = None
     try:
         if os.name == "nt":
-            options = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+            options = {"creationflags": subprocess.CREATE_NO_WINDOW}
         else:
             options = {"start_new_session": True}
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -256,7 +266,7 @@ def start_locked(candidate):
                       details={**candidate, "status": "failed"})
 
 
-def serve_detached(workspace_id, directory, launch):
+def serve_detached(workspace_id, directory, launch, port, fallback_port):
     from .cli import serve
 
     def publish(wb, url):
@@ -269,10 +279,8 @@ def serve_detached(workspace_id, directory, launch):
         storage = Storage(resolve_directory(directory))
         if storage.metadata() != (workspace_id, "ready"):
             raise ProCatError("workspace_mismatch", "The selected workspace identity changed.")
-        # The server owns this lock for its lifetime, even if its requester exits.
-        with portalocker.Lock(storage.root / "procat-server.lock", mode="a", timeout=0, fail_when_locked=True):
-            serve(SimpleNamespace(data_dir=directory, port=DEFAULT_PORT, no_open=True),
-                  managed=True, expected_id=workspace_id, on_start=publish)
+        serve(SimpleNamespace(data_dir=directory, port=int(port), no_open=True, fallback_port=fallback_port == "1"),
+              managed=True, expected_id=workspace_id, on_start=publish)
     except (ProCatError, WorkbenchError, OSError, portalocker.exceptions.LockException) as exc:
         entry = read_state(state_path(workspace_id))
         if entry.get("launch") == launch:
@@ -282,13 +290,51 @@ def serve_detached(workspace_id, directory, launch):
     return 0
 
 
+def stop(candidate, live=None):
+    workspace_id = candidate["id"]
+    with portalocker.Lock(registry_lock(workspace_id), mode="a", timeout=STOP_TIMEOUT + 5):
+        current = runtime(candidate, live)
+        server_lock = portalocker.Lock(Path(candidate["data_dir"]) / "procat-server.lock", mode="a",
+                                      timeout=STOP_TIMEOUT, check_interval=0.1)
+        if current["status"] == "ready":
+            client = HttpClient(current["url"])
+            client.workspace_id = workspace_id
+            try:
+                client.request("POST", "/workspace/stop")
+            except ProCatError as exc:
+                if exc.code == "not_found":
+                    raise ProCatError("stop_unsupported", "This running version does not support safe stop.") from exc
+                if exc.code not in ("result_unknown", "service_unavailable"):
+                    raise
+        elif current["status"] == "starting":
+            raise ProCatError("workspace_starting", "Wait until the workspace has started before stopping it.")
+        elif current.get("error", {}).get("code") == "workspace_mismatch":
+            raise ProCatError("workspace_mismatch", "The service belongs to a different workspace.")
+
+        try:
+            with server_lock:
+                if runtime(candidate)["status"] == "ready":
+                    raise ProCatError("stop_unconfirmed", "The workspace is still responding.")
+                remember(workspace_id, candidate["data_dir"])
+        except portalocker.exceptions.LockException as exc:
+            raise ProCatError("stop_timeout", "The workspace has not finished shutting down.") from exc
+        return {**candidate, "already_stopped": current["status"] != "ready"}
+
+
 def run(args):
     if args.action == "init":
         return initialize()
     candidates, errors, live = discovered()
     if args.workspace:
         candidate = select(candidates, args.workspace)
-        return start(candidate) if args.action == "start" else runtime(candidate, live)
+        if args.action == "stop":
+            return stop(candidate, live)
+        if args.action == "start":
+            result = start(candidate)
+            if args.open:
+                webbrowser.open(result["url"])
+            return result
+        return runtime(candidate, live)
     items = [runtime(candidate, live) for candidate in candidates]
     if args.action == "status" and len(items) == 1:
         return items[0]
