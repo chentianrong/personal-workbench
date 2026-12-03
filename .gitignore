@@ -6,3 +6,6 @@ node_modules/
 *.egg-info/
 pytest-of-*/
 src/personal_workbench/static/
+/.github/
+/docs/
+/openspec/
