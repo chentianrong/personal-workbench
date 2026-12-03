@@ -34,13 +34,10 @@ def run(command, target, *args, query=None, values=None, where=None):
     return command.run(command.parser().parse_args(argv))
 
 
-@pytest.fixture(params=["http", "sdk"])
-def workspace(request, tmp_path, command):
+@pytest.fixture
+def workspace(tmp_path, command):
     path = tmp_path / "preview-workbench"
     wb = Workbench.open(path)
-    if request.param == "sdk":
-        yield wb, ["--offline", "--data-dir", str(path)]
-        return
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
         port = server.getsockname()[1]
@@ -72,20 +69,14 @@ def test_target_and_resources(command, workspace, tmp_path, monkeypatch):
     wb, target = workspace
     status = run(command, target, "status")
     assert Path(status["data_dir"]) == wb.data_dir
-    if status["mode"] == "http":
-        monkeypatch.setattr(sys.modules["procat_client"], "DEFAULT_URL", status["url"])
-        assert run(command, [], "status")["confirmation_required"]
-        with pytest.raises(command.ProCatError, match="Confirm the workspace"):
-            run(command, [], "create", "tasks", values={"title": "预览"})
-        with pytest.raises(command.ProCatError) as denied:
-            run(command, ["--url", status["url"], "--data-dir", str(tmp_path / "other")], "status")
-        assert denied.value.code == "workspace_mismatch"
-
-    missing = tmp_path / "missing"
+    monkeypatch.setattr(sys.modules["procat_client"], "DEFAULT_URL", status["url"])
+    assert run(command, [], "status")["confirmation_required"]
+    with pytest.raises(command.ProCatError, match="Confirm the workspace"):
+        run(command, [], "create", "tasks", values={"title": "预览"})
     with pytest.raises(command.ProCatError) as denied:
-        run(command, ["--offline", "--data-dir", str(missing)], "status")
-    assert denied.value.code == "workspace_missing"
-    assert not missing.exists()
+        run(command, ["--url", status["url"], "--data-dir", str(tmp_path / "other")], "status")
+    assert denied.value.code == "workspace_mismatch"
+    assert status["url"] == target[1]
 
     project = run(command, target, "create", "projects", values={"name": "官网改版"})
     other = run(command, target, "create", "projects", values={"name": "另一个项目"})
@@ -134,16 +125,16 @@ def test_files_and_restored_workspace(command, workspace, tmp_path):
     assert collision.value.code == "destination_exists"
     archive = tmp_path / "backup.zip"
     assert run(command, target, "backup", str(archive))["path"] == str(archive)
-    options = ("--into", str(tmp_path / "restore")) if "--offline" in target else ()
-    result = run(command, target, "restore-workspace", str(archive), *options)
+    result = run(command, target, "restore-workspace", str(archive))
     assert result["launch_args"][-1] == result["data_dir"]
     assert Path(result["data_dir"]) != original.data_dir
-    restored_target = ["--offline", "--data-dir", result["data_dir"]]
-    assert run(command, restored_target, "get", "notes", note.id)["title"] == note.title
+    recovered = Workbench.open(result["data_dir"])
+    assert recovered.data_dir.parent == original.data_dir.parent / "personal-workbench-restores"
+    assert recovered.notes.get(note.id).title == note.title
     assert run(command, target, "status")["data_dir"] == str(original.data_dir)
     run(command, target, "delete-attachment", attached["id"])
     assert not run(command, target, "attachments", "notes", note.id)
-    assert len(run(command, restored_target, "attachments", "notes", note.id)) == 1
+    assert recovered.attachments.list("note", note.id).total == 1
 
 
 def test_batch_reads_all_before_writing(command, workspace):
@@ -162,7 +153,7 @@ def test_batch_reads_all_before_writing(command, workspace):
 def test_version_conflict_and_lost_response(command, workspace):
     wb, target = workspace
     options = command.parser().parse_args([*target, "status"])
-    client, settings, _ = command.connect(options.url, options.data_dir, options.offline)
+    client, settings, _ = command.connect(options.url, options.data_dir)
     original_request = client.request
     task = wb.tasks.create(title="初始", priority="high")
     path = command.record_path("tasks", task.id)
@@ -209,8 +200,23 @@ def test_weekly_local_boundary_and_save(command, workspace, monkeypatch):
     wb.tasks.create(title="当前进行中", status="in_progress", due_date=date(2000, 1, 1))
     result = run(command, target, "weekly", "--week", "2026-12-02")
     assert result["start"] == "2026-11-30" and result["end"] == "2026-12-06"
+    assert result["body"].splitlines()[0] == "# " + result["title"]
+    assert "工作台时区：Asia/Shanghai" in result["body"]
+    assert "当地周一完成（完成 2026-11-30）" in result["body"]
+    assert "当前进行中（截止 2000-01-01）" in result["body"]
     assert "当地周一完成" in result["body"] and "当地上周完成" not in result["body"]
     assert result["body"].count("当前进行中") == 2
     assert wb.notes.list().total == 0
     saved = run(command, target, "weekly", "--week", "2026-12-02", "--save")
     assert wb.notes.get(saved["note"]["id"]).body == saved["body"]
+
+def test_cli_from_another_directory(workspace, tmp_path):
+    wb, target = workspace
+    request = tmp_path / "新任务.json"
+    request.write_text(json.dumps({"title": "核对目录"}, ensure_ascii=False), encoding="utf-8-sig")
+    result = subprocess.run([sys.executable, "-S", str(SCRIPT), *target,
+                             "create", "tasks", "--json", "@" + str(request)],
+                            cwd=tmp_path, capture_output=True, encoding="utf-8")
+    assert result.returncode == 0, result.stderr
+    task = json.loads(result.stdout)
+    assert wb.tasks.get(task["id"]).title == "核对目录"
