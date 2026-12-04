@@ -1,9 +1,9 @@
 ---
 name: procat
 description: 用自然语言安装、打开和管理本机 ProCat 个人工作台。处理查看工作台、记录笔记、管理任务、项目、书签、标签、附件、搜索、备份恢复和周回顾。用户提到工作台，或在 ProCat 上下文中要求记笔记、创建任务或查询记录时使用。
-compatibility: ProCat Python SDK 0.2.2，Python 3.11 或以上。通过终端运行 SDK 安装的 procat。
+compatibility: ProCat Python SDK 0.2.3，Python 3.11 或以上。通过终端运行 SDK 安装的 procat。
 metadata:
-  version: "0.2.2"
+  version: "0.2.3"
 ---
 
 # ProCat
