@@ -253,6 +253,11 @@ function App() {
   const project = projects.find(project => project.id === projectId);
   const title = project?.name ?? (current === '/search' ? '搜索' :
     navigation.find(([path]) => path === current)?.[1] ?? '项目');
+  const breadcrumbs = current === '/' ? [{label: '首页', path: '/'}] : [
+    {label: '工作台', path: '/'},
+    ...(projectId ? [{label: '项目', path: '/projects'}] : []),
+    {label: title, path: current + location.search},
+  ];
   const selected = filter('date');
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(filter('month')) ? filter('month') : today.slice(0, 7);
   const {tasks = [], entries = [], results = []} = records.data ?? {};
@@ -369,8 +374,24 @@ function App() {
       <button type="button" class="icon-button mobile-menu" aria-label={menu ? '关闭导航' : '打开导航'} aria-expanded={menu} aria-controls="sidebar"
         onClick={() => setMenu(value => !value)}><Icon name={menu ? 'x' : 'menu'}/></button>
       {(depth > 0 || projectId) && <IconButton className="page-back" icon="chevron-left" label="返回上一页" onClick={() => depth > 0 ? history.back() : navigate('/projects')}/>}
-      <div class="breadcrumb"><span>ProCat</span><Icon name="chevron-right" size={13}/><strong>{title}</strong></div>
-    </div><button class="top-search" onClick={() => navigate('/search')} aria-keyshortcuts="Control+K Meta+K"><Icon name="search"/>搜索工作台</button></header>
+      <nav class="breadcrumb" aria-label="页面路径">
+        {breadcrumbs.map(({label, path}, index) => {
+          const isCurrent = index === breadcrumbs.length - 1;
+          return <div class="breadcrumb-item" key={path}>
+            {index > 0 && <Icon name="chevron-right" size={13}/>}
+            <a href={path} aria-current={isCurrent ? 'page' : undefined} title={label}
+              onClick={event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                event.preventDefault();
+                if (!isCurrent) navigate(path);
+                document.getElementById('content')?.focus({preventScroll: true});
+              }}>
+              {index === 0 && <Icon name="house" size={15}/>}<span>{label}</span>
+            </a>
+          </div>;
+        })}
+      </nav>
+    </div><button class="top-search" onClick={() => navigate('/search')} aria-label="搜索工作台" title="搜索工作台" aria-keyshortcuts="Control+K Meta+K"><Icon name="search"/><span>搜索工作台</span></button></header>
     <main class="content" id="content" tabIndex={-1}>
       <Heading title={title}>
         {(current === '/' || current === '/tasks') && newRecord('task')}
