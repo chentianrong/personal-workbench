@@ -30,7 +30,7 @@ function Markdown({body, files}: {body: string; files: Attachment[]}) {
     placeholder.textContent = text || '图片';
     return placeholder.outerHTML;
   };
-  const rendered = marked.parse(body, {async: false, renderer});
+  const rendered = marked.parse(body, {async: false, breaks: true, renderer});
   const html = DOMPurify.sanitize(rendered, {
     ALLOWED_TAGS: ['a', 'blockquote', 'br', 'code', 'del', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'li', 'ol', 'p', 'pre', 'span', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'],
     ALLOWED_ATTR: ['href', 'title', 'data-source'],
@@ -260,9 +260,13 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
             {detail.kind === 'bookmark' && input('url', '地址', 'url')}
             {hasContent && <section class="content-field" aria-labelledby="content-label">
               <div class="content-head"><h3 id="content-label">内容</h3>
-                {!archived && <button type="button" class="button" onClick={() => setView(view => !view)}>
-                  <Icon name={view ? 'file-text' : 'eye'}/>{view ? '编辑' : '预览'}
-                </button>}
+                {!archived && <div class="content-actions">
+                  <button type="button" class="button" onClick={() => setView(view => !view)}>
+                    <Icon name={view ? 'file-text' : 'eye'}/>{view ? '编辑' : '预览'}
+                  </button>
+                  <button type="submit" class="button primary">{id ? '保存' : '创建'}</button>
+                  {saved && <button type="button" class="button danger" onClick={remove}>删除</button>}
+                </div>}
               </div>
               {view || archived ? <Markdown body={draft[contentField]} files={detail.kind === 'note' ? files ?? noFiles : noFiles}/>
                 : <textarea name={contentField} aria-labelledby="content-label" aria-invalid={fields.includes(contentField)}
@@ -277,14 +281,14 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
                   setDraft(old => ({...old, tag_ids: checked ? [...old.tag_ids, tag.id] : old.tag_ids.filter(id => id !== tag.id)}));
                 }}/>{tag.name}</label>)}</fieldset>}
             </>}
-            {!archived && <div class="form-actions">
+            {!hasContent && !archived && <div class="form-actions">
               <button type="submit" class="button primary" disabled={saving}>{id ? '保存' : '创建'}</button>
             </div>}
           </fieldset>
         </form>
         {detail.kind === 'bookmark' && saved && /^https?:\/\//i.test((saved as Entry).url ?? '') &&
           <a href={(saved as Entry).url!} target="_blank" rel="noopener noreferrer">打开书签</a>}
-        {saved && (detail.kind === 'project' || !archived) && <div class="form-actions">
+        {!hasContent && saved && (detail.kind === 'project' || !archived) && <div class="form-actions">
           <button type="button" class="button danger" onClick={remove} disabled={saving}>{detail.kind === 'project' ? '移除项目' : '删除'}</button>
           {detail.kind === 'project' && <button type="button" class="button" disabled={saving} onClick={() => void run(async () => {
             await api(path + (archived ? '/restore' : '/archive'), {method: 'POST', revision: saved.revision});

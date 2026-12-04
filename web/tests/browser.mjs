@@ -72,6 +72,14 @@ async function pageAt(width, height, path = '/', timezoneId = 'UTC') {
   return page;
 }
 
+async function expectContentActions(dialog, mode = '编辑') {
+  const actions = dialog.locator('.content-actions');
+  await expect(actions.getByRole('button')).toHaveText([mode, '保存', '删除']);
+  const positions = await actions.getByRole('button').evaluateAll(buttons =>
+    buttons.map(button => button.getBoundingClientRect().top));
+  assert.equal(new Set(positions).size, 1);
+}
+
 test('desktop dashboard and navigation history', async () => {
   const matching = await call('projects', 'POST', {name: '首页匹配项目'});
   const unrelated = await call('projects', 'POST', {name: '首页其他项目'});
@@ -185,6 +193,41 @@ test('project, read-only archive, and retaining a changed draft', async () => {
   } finally { await page.context().close(); }
 });
 
+test('breadcrumb links navigate across project levels without losing the tab', async () => {
+  const project = await call('projects', 'POST', {name: '面包屑项目'.repeat(10)});
+  const path = '/projects/' + project.id + '?tab=completed';
+  const page = await pageAt(390, 844, path);
+  try {
+    const crumbs = page.getByRole('navigation', {name: '页面路径'});
+    const current = crumbs.getByRole('link', {name: project.name, exact: true});
+    await expect(current).toHaveAttribute('aria-current', 'page');
+    await expect(current).toHaveAttribute('href', path);
+    await page.setViewportSize({width: 320, height: 800});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+    await page.setViewportSize({width: 390, height: 844});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await current.press('Enter');
+    await expect(page.locator('main')).toBeFocused();
+    await expect(page).toHaveURL(url + path);
+
+    await crumbs.getByRole('link', {name: '项目', exact: true}).press('Enter');
+    await expect(page).toHaveURL(url + '/projects');
+    await expect(page.locator('main')).toBeFocused();
+    await page.goBack();
+    await expect(page.getByRole('button', {name: '已完成', exact: true})).toHaveAttribute('aria-pressed', 'true');
+    await crumbs.getByRole('link', {name: '工作台', exact: true}).click();
+    await expect(page.getByRole('heading', {name: '首页', exact: true})).toBeVisible();
+
+    for (const route of ['/tasks', '/projects', '/library', '/archive', '/search', '/settings']) {
+      await page.goto(url + route);
+      await expect(page.locator('main h1')).toBeVisible();
+      await expect(crumbs.getByRole('link', {name: '工作台', exact: true})).toBeVisible();
+      await expect(page.getByText('加载中…')).toHaveCount(0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390, route);
+    }
+  } finally { await page.context().close(); }
+});
+
 test('mobile, notes, search, attachments, and settings', async () => {
   const tag = await call('tags', 'POST', {name: '资料标签'});
   const note = await call('notes', 'POST', {title: '月报资料', body: '# 月报', tag_ids: [tag.id]});
@@ -197,6 +240,7 @@ test('mobile, notes, search, attachments, and settings', async () => {
     await expect(page.getByLabel('标题', {exact: true})).toBeVisible();
     await expect(page.locator('.markdown h1')).toHaveText('月报');
     assert.equal((await page.locator('.content-drawer').boundingBox()).width, 390);
+    await expectContentActions(page.getByRole('dialog', {name: '笔记详情'}));
     await page.locator('.drawer input[type=file]').setInputFiles({name: '预览.png', mimeType: 'image/png',
       buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB0sAAAAASUVORK5CYII=', 'base64')});
     await expect(page.getByRole('link', {name: '预览.png'})).toBeVisible();
@@ -238,7 +282,7 @@ test('mobile, notes, search, attachments, and settings', async () => {
 });
 
 test('desktop content preview, resize and discard confirmation', async () => {
-  const description = ['# 安装指南', '', '- 本地安装', '', '> 离线阅读', '', '| 项目 | 状态 |',
+  const description = ['# 安装指南', '', '第一行', '第二行', '', '- 本地安装', '', '> 离线阅读', '', '| 项目 | 状态 |',
     '| --- | --- |', '| SDK | 就绪 |', '', '~~~sh', 'procat --help', '~~~', '',
     '[文档](https://example.com)', '', '![远程图](https://example.com/demo.png)', '',
     '<script>window.invalidContent = true</script>'].join('\n');
@@ -250,6 +294,8 @@ test('desktop content preview, resize and discard confirmation', async () => {
     const drawer = page.getByRole('dialog', {name: '任务详情'});
     const content = drawer.getByRole('region', {name: '内容'});
     await expect(content.getByRole('heading', {name: '安装指南'})).toBeVisible();
+    await expectContentActions(drawer);
+    await expect(content.locator('.markdown p').filter({hasText: '第一行'}).locator('br')).toHaveCount(1);
     await expect(content.locator('ul, blockquote, table, pre')).toHaveCount(4);
     await expect(content.getByRole('link', {name: '远程图'})).toHaveAttribute('href', 'https://example.com/demo.png');
     await expect(content.locator('img, script')).toHaveCount(0);
@@ -264,6 +310,7 @@ test('desktop content preview, resize and discard confirmation', async () => {
     await handle.press('ArrowRight');
     await expect(handle).toHaveAttribute('aria-valuenow', '58');
     await content.getByRole('button', {name: '编辑'}).click();
+    await expectContentActions(drawer, '预览');
     const editor = content.getByRole('textbox', {name: '内容'});
     await expect(editor).toHaveValue(description);
     await editor.fill('## 当前草稿');
@@ -350,13 +397,18 @@ test('local prototype mirrors desktop and mobile interactions offline', {
     await expect(page.getByRole('button', {name: '未完成', exact: true})).toHaveAttribute('aria-pressed', 'true');
     await page.getByRole('button', {name: '已完成', exact: true}).click();
     await expect(page.getByRole('button', {name: '整理首版范围', exact: true})).toBeVisible();
-    await page.getByRole('button', {name: '知识库', exact: true}).click();
+    const crumbs = page.getByRole('navigation', {name: '页面路径'});
+    await expect(crumbs.getByRole('button', {name: '工作台', exact: true})).toBeVisible();
+    await expect(crumbs.getByRole('button', {name: '工作台 SDK'})).toHaveAttribute('aria-current', 'page');
+    await crumbs.getByRole('button', {name: '项目', exact: true}).click();
+    await expect(page.getByRole('heading', {name: '项目', exact: true})).toBeVisible();
     await page.goBack();
     await expect(page.getByRole('button', {name: '已完成', exact: true})).toHaveAttribute('aria-pressed', 'true');
     await page.getByRole('button', {name: '资料', exact: true}).click();
     await page.getByRole('button', {name: 'SDK 首版接口约定'}).click();
     const drawer = page.getByRole('dialog', {name: '笔记详情'});
     await expect(drawer.getByRole('heading', {name: '接口约定', exact: true})).toBeVisible();
+    await expectContentActions(drawer);
     const initial = await drawer.boundingBox();
     assert.equal(initial.width, 640);
     await page.mouse.move(initial.x + 5, 200);
@@ -365,9 +417,10 @@ test('local prototype mirrors desktop and mobile interactions offline', {
     await page.mouse.up();
     assert.ok((await drawer.boundingBox()).width > initial.width);
     await drawer.getByRole('button', {name: '编辑', exact: true}).click();
-    await drawer.getByRole('textbox', {name: '内容'}).fill('# 本地预览');
+    await drawer.getByRole('textbox', {name: '内容'}).fill('# 本地预览\n\n第一行\n第二行');
     await drawer.getByRole('button', {name: '预览', exact: true}).click();
     await expect(drawer.getByRole('heading', {name: '本地预览'})).toBeVisible();
+    await expect(drawer.locator('.markdown p').filter({hasText: '第一行'}).locator('br')).toHaveCount(1);
     await page.mouse.click(35, 200);
     await page.getByRole('dialog', {name: '放弃更改'}).getByRole('button', {name: '取消'}).click();
     await expect(drawer.getByRole('heading', {name: '本地预览'})).toBeVisible();
