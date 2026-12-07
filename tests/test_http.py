@@ -8,7 +8,7 @@ from urllib.request import urlopen
 
 import pytest
 
-from personal_workbench import Workbench
+from personal_workbench import ValidationError, Workbench
 from personal_workbench import api, cli
 
 ORIGIN = "http://127.0.0.1:8765"
@@ -27,15 +27,17 @@ def clients(tmp_path):
 def test_python_http_round_trip(clients):
     wb, client = clients
     project = wb.projects.create(name="交付")
-    task = wb.tasks.create(title="写入", project_id=project.id)
+    task = wb.tasks.create(title="写入", status="todo", priority="none", project_id=project.id)
     path = f"{PREFIX}/tasks/{task.id}"
     response = client.get(path)
     assert response.json()["title"] == "写入" and response.headers["ETag"] == '"1"'
+    assert response.json()["priority"] == "none"
     assert client.patch(path, json={"status": "done"}, headers=WRITE).status_code == 428
     good = {**WRITE, "If-Match": '"1"'}
     assert client.patch(path, json={"priority": None}, headers=good).status_code == 422
     assert client.patch(path, json={"status": "done"}, headers=good).headers["ETag"] == '"2"'
     assert wb.tasks.get(task.id).status == "done"
+    assert wb.tasks.get(task.id).priority == "none"
     stale = client.delete(path, headers=good)
     assert stale.status_code == 412
     assert stale.json()["error"]["details"] == {"current_revision": 2}
@@ -47,10 +49,33 @@ def test_python_http_round_trip(clients):
     assert PREFIX + "/restores" in paths
 
 
+def test_task_creation_requires_status_and_priority(clients):
+    wb, client = clients
+    path = PREFIX + "/tasks"
+    payload = {"title": "新任务", "status": "todo", "priority": "low"}
+    for field in ("status", "priority"):
+        missing = {key: value for key, value in payload.items() if key != field}
+        assert client.post(path, json=missing, headers=WRITE).status_code == 422
+        with pytest.raises(TypeError):
+            wb.tasks.create(**missing)
+        for value in (None, "", "invalid"):
+            invalid = {**payload, field: value}
+            assert client.post(path, json=invalid, headers=WRITE).status_code == 422
+            with pytest.raises(ValidationError):
+                wb.tasks.create(**invalid)
+    assert wb.tasks.list().total == 0
+    for body in (payload, {**payload, "due_date": None}):
+        response = client.post(path, json=body, headers=WRITE)
+        assert response.status_code == 201
+        assert {key: response.json()[key] for key in ("status", "priority", "due_date")} == {
+            "status": "todo", "priority": "low", "due_date": None,
+        }
+
+
 def test_local_boundary_and_logs(clients, caplog):
     wb, client = clients
     caplog.set_level(logging.INFO, logger="personal_workbench.http")
-    payload = {"title": "private-text"}
+    payload = {"title": "private-text", "status": "todo", "priority": "low"}
     for headers in ({}, {**WRITE, "Origin": "https://invalid.example"}, {**WRITE, "Host": "invalid.example"}):
         assert client.post(PREFIX + "/tasks", json=payload, headers=headers).status_code == 403
     assert wb.tasks.list().total == 0

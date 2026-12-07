@@ -187,8 +187,10 @@ kbd { color: var(--muted); border: 1px solid var(--line); border-radius: 4px; pa
 .tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); min-height: 42px; padding: 4px 7px; font-size: 14px; }
 .tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--ink); font-weight: 650; }
 .record-row { display: grid; grid-template-columns: 24px minmax(0,1fr) auto; gap: var(--space-3); align-items: center; min-height: 60px; border-bottom: 1px solid var(--line); padding: var(--space-3) var(--space-2); }
-.group .record-row { grid-template-columns: 36px minmax(0,1fr) auto; gap: var(--space-2); }
-.group .record-row > svg { justify-self: center; }
+.task-project > .record-row { grid-template-columns: 36px minmax(0,1fr) auto; gap: var(--space-2); }
+.task-project > .record-row > svg, .project-disclosure { justify-self: center; }
+.project-disclosure[aria-expanded="true"] svg { transform: rotate(90deg); }
+.project-tasks { margin-inline-start: var(--space-3); border-inline-start: 1px solid var(--line); }
 .record-row > svg { color: var(--blue-ink); }
 .record-row > span { max-width: 24ch; overflow-wrap: anywhere; text-align: end; font-size: 12px; color: var(--muted); }
 .empty { padding: 18px 2px; color: var(--muted); font-size: 14px; }
@@ -297,7 +299,7 @@ kbd { color: var(--muted); border: 1px solid var(--line); border-radius: 4px; pa
   .breadcrumb-item:first-child:not(:last-child) :is(a, button) > span { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); }
   .breadcrumb :is(a, button) { min-height: 44px; }
   .record-row { grid-template-columns: 20px minmax(0,1fr) minmax(0,28%); }
-  .group .record-row { grid-template-columns: 40px minmax(0,1fr) auto; gap: 5px; }
+  .task-project > .record-row { grid-template-columns: 40px minmax(0,1fr) auto; gap: 5px; }
 }
 @media (max-width: 479px) {
   .topbar { gap: var(--space-2); }

@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { all, api, type Entry, type Kind, type Project, type SearchResult, type Settings, type Tag, type Task } from './api';
-import { Empty, ErrorLine, Heading, Icon, IconButton, Select, Tabs, labels, priorities, statuses, useResource } from './shared';
+import { Empty, ErrorLine, Heading, Icon, IconButton, Select, Tabs, labels, priorities, statuses, taskDefaults, useResource } from './shared';
 import { Editor } from './editor';
 import { SettingsView } from './settings';
 import './procat.css';
@@ -84,7 +84,7 @@ function TaskList({items, projects, today, open, toggle, showType, archiveFormat
         {!done && task.due_date === today && <span class="due-tag">今日到期</span>}
       </div><div class="meta"><span>{project?.name ?? '独立任务'}</span>
         <span>{task.due_date ?? '无截止日期'}</span>
-        {archiveFormat && <ArchiveTime value={task.completed_at} format={archiveFormat}/>}
+        {archiveFormat && done && <ArchiveTime value={task.completed_at} format={archiveFormat}/>}
       </div></div>
       <div class="row-side">
         <span class="status" data-status={task.status}>{statuses[task.status]}</span>
@@ -94,16 +94,43 @@ function TaskList({items, projects, today, open, toggle, showType, archiveFormat
   })}</div> : <Empty>暂无任务</Empty>;
 }
 
-function RecordRow({kind, title, caption, onClick, showType, archive}: {
+function RecordRow({kind, title, caption, onClick, showType, archive, disclosure}: {
   kind: Kind; title: string; caption?: string | null; onClick: () => void;
   showType?: boolean; archive?: {value: string | null; format: Intl.DateTimeFormat};
+  disclosure?: {id: string; expanded: boolean; toggle: () => void};
 }) {
   const icon = {project: 'folder', note: 'file-text', bookmark: 'bookmark', task: 'list-todo', tag: 'flag'} as const;
-  return <article class="record-row"><Icon name={icon[kind]}/>
+  return <article class="record-row">{disclosure
+    ? <button type="button" class="icon-button project-disclosure" aria-expanded={disclosure.expanded}
+        aria-controls={disclosure.id} aria-label={(disclosure.expanded ? '折叠 ' : '展开 ') + title} onClick={disclosure.toggle}>
+        <Icon name="chevron-right"/>
+      </button>
+    : <Icon name={icon[kind]}/>}
     <div class="row-body"><div class="task-title"><button type="button" class="row-title" onClick={onClick}>{title}</button>
       {showType && kind === 'project' && <TypeTag kind={kind}/>}
     </div>{archive && <div class="meta"><ArchiveTime {...archive}/></div>}</div><span>{caption ?? labels[kind]}</span>
   </article>;
+}
+
+const homeSections = [['todo', '未开始'], ['in_progress', '进行中'], ['overdue', '已逾期']] as const;
+const openStatuses = ['todo', 'in_progress'] as const;
+
+async function loadArchive(projects: Project[], signal: AbortSignal) {
+  const completed = all<Task>('tasks', {status: 'done', include_archived: true}, signal);
+  const archived = projects.filter(project => project.archived_at);
+  const unfinished = async () => {
+    const items: Task[] = [];
+    for (let i = 0; i < archived.length; i += 4) {
+      const batch = archived.slice(i, i + 4);
+      const pages = await Promise.all(batch.flatMap(project => openStatuses.map(status =>
+        all<Task>('tasks', {project_id: project.id, status, include_archived: true}, signal))));
+      for (const page of pages) items.push(...page);
+    }
+    return items;
+  };
+  const [done, open] = await Promise.all([completed, unfinished()]);
+  return [...new Map([...open, ...done].map(task => [task.id, task])).values()]
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id));
 }
 
 function QuickTask({refresh}: {refresh: () => void}) {
@@ -116,7 +143,7 @@ function QuickTask({refresh}: {refresh: () => void}) {
     if (!title.trim() || saving) return;
     setSaving(true); setError(undefined);
     try {
-      await api('tasks', {method: 'POST', data: {title}});
+      await api('tasks', {method: 'POST', data: {title, ...taskDefaults}});
       setTitle(''); refresh();
     } catch (error) { setError(error); }
     finally { setSaving(false); input.current?.focus(); }
@@ -137,6 +164,7 @@ function App() {
   const [retryAction, setRetryAction] = useState<() => void>();
   const [restoreScroll, setRestoreScroll] = useState<number>();
   const [searchInput, setSearchInput] = useState(() => route.search.get('q') || '');
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const refresh = () => reload(value => value + 1);
   const current = route.path;
   const filter = (name: string, fallback = '') => route.search.get(name) || fallback;
@@ -189,7 +217,10 @@ function App() {
   }, 'workspace', revision);
 
   const projectId = current.startsWith('/projects/') ? decodeURIComponent(current.slice('/projects/'.length)) : '';
-  const archiveTab = filter('tab', 'tasks');
+  const projects = baseline.data?.projects ?? [];
+  const archiveScope = current === '/archive' && baseline.data
+    ? projects.filter(project => project.archived_at).map(project => project.id).sort().join(',')
+    : null;
   const projectTabs = {tasks: '未完成', completed: '已完成', entries: '资料'};
   const requestedTab = filter('tab', 'tasks');
   const projectTab = Object.hasOwn(projectTabs, requestedTab) ? requestedTab : 'tasks';
@@ -201,13 +232,15 @@ function App() {
   const include = filter('archived') === '1';
   const records = useResource(async signal => {
     let tasks: Task[] = [], entries: Entry[] = [], results: SearchResult[] = [];
-    if (current === '/' || current === '/tasks' || (projectId && projectTab !== 'entries') ||
-        (current === '/archive' && archiveTab === 'tasks')) {
+    if (current === '/archive' && archiveScope !== null) {
+      tasks = await loadArchive(projects, signal);
+    }
+    if (current === '/' || current === '/tasks' || (projectId && projectTab !== 'entries')) {
       const path = current === '/tasks' ? {view: 'inbox'} : {};
-      const scopes = {...path, project_id: projectId, include_archived: !!projectId || current === '/archive'};
-      const state = current === '/archive' || (projectId && projectTab === 'completed') ? 'done'
+      const scopes = {...path, project_id: projectId, include_archived: !!projectId};
+      const state = (projectId && projectTab === 'completed') ? 'done'
         : current === '/tasks' ? listStatus : 'open';
-      const statuses = state === 'open' ? ['todo', 'in_progress'] : [state];
+      const statuses = state === 'open' ? openStatuses : [state];
       tasks = (await Promise.all(statuses.map(status => all<Task>('tasks', {...scopes, status}, signal)))).flat()
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id));
     }
@@ -222,7 +255,7 @@ function App() {
       results = await all<SearchResult>('search', {q, kind: type, include_archived: include}, signal);
     }
     return {tasks, entries, results};
-  }, JSON.stringify([current, projectTab, archiveTab, listStatus, type, libraryProject, tagId, q, include]), revision);
+  }, JSON.stringify([current, projectTab, archiveScope, listStatus, type, libraryProject, tagId, q, include]), revision);
 
   useEffect(() => {
     if (restoreScroll === undefined || !records.data || !baseline.data) return;
@@ -245,7 +278,6 @@ function App() {
     return () => window.removeEventListener('keydown', shortcut);
   }, [current, detail]);
 
-  const projects = baseline.data?.projects ?? [];
   const active = projects.filter(project => !project.archived_at);
   const tags = baseline.data?.tags ?? [];
   const settings = baseline.data?.settings;
@@ -282,10 +314,37 @@ function App() {
   }
   const taskRows = (items: Task[], options?: {showType?: boolean; archiveFormat?: Intl.DateTimeFormat}) =>
     <TaskList items={items} projects={projects} today={today} open={open} toggle={toggle} {...options}/>;
-  const projectRows = (items: Project[], options?: {showType?: boolean; archiveFormat?: Intl.DateTimeFormat}) => items.length ? items.map(item =>
+  const projectRows = (items: Project[]) => items.length ? items.map(item =>
     <RecordRow key={item.id} kind="project" title={item.name} caption={item.task_count + ' 项任务'}
-      showType={options?.showType} archive={options?.archiveFormat && {value: item.archived_at, format: options.archiveFormat}}
       onClick={() => navigate('/projects/' + item.id)}/>) : <Empty>暂无项目</Empty>;
+
+  function groupedTasks(items: Task[], scope: string, archiveFormat?: Intl.DateTimeFormat) {
+    const byProject = new Map<string | null, Task[]>();
+    for (const task of items) {
+      const group = byProject.get(task.project_id);
+      if (group) group.push(task);
+      else byProject.set(task.project_id, [task]);
+    }
+    const groups = projects.filter(item => byProject.has(item.id) || (archiveFormat && item.archived_at));
+    const independent = byProject.get(null) ?? [];
+    const options = {showType: true, archiveFormat};
+    if (!groups.length && !independent.length) return <Empty>{archiveFormat ? '暂无归档' : '暂无任务'}</Empty>;
+    return <>{groups.map(item => {
+      const children = byProject.get(item.id) ?? [];
+      const id = scope + '-' + item.id;
+      const expanded = expandedProjects[id] ?? !archiveFormat;
+      return <div key={item.id} class="task-project">
+        <RecordRow kind="project" title={item.name} caption={children.length + ' 项任务'} showType
+          archive={archiveFormat && item.archived_at ? {value: item.archived_at, format: archiveFormat} : undefined}
+          disclosure={children.length ? {id, expanded, toggle: () =>
+            setExpandedProjects(previous => ({...previous, [id]: !expanded}))} : undefined}
+          onClick={() => navigate('/projects/' + item.id)}/>
+        {children.length > 0 && <div id={id} class="project-tasks" hidden={!expanded}>
+          {taskRows(children, options)}
+        </div>}
+      </div>;
+    })}{independent.length > 0 && taskRows(independent, options)}</>;
+  }
   const entryRows = () => entries.length ? entries.map(item =>
     <RecordRow key={item.id} kind={item.kind} title={item.title}
       caption={item.tag_ids.map(id => tags.find(tag => tag.id === id)?.name).filter(Boolean).join(' · ') || labels[item.kind]}
@@ -296,18 +355,18 @@ function App() {
     if (current === '/') {
       const visible = tasks.filter(task => !selected || task.due_date === selected);
       const compareDue = (a: Task, b: Task) => (a.due_date ?? '9999-99-99').localeCompare(b.due_date ?? '9999-99-99');
-      const ongoing = visible.filter(task => !task.due_date || task.due_date >= today).sort(compareDue);
-      const overdue = visible.filter(task => task.due_date && task.due_date < today).sort(compareDue);
-      const matchingProjects = new Set(visible.map(task => task.project_id));
-      const ongoingProjects = selected ? active.filter(item => matchingProjects.has(item.id)) : active;
-      const ongoingCount = ongoing.length + ongoingProjects.length;
+      const groups = {todo: [] as Task[], in_progress: [] as Task[], overdue: [] as Task[]};
+      for (const task of visible.sort(compareDue)) {
+        if (task.status !== 'done') {
+          const section = task.due_date && task.due_date < today ? 'overdue' : task.status;
+          groups[section].push(task);
+        }
+      }
       return <div class="columns"><div><QuickTask refresh={refresh}/>
-        <section class="group" aria-label="进行中"><div class="group-head"><h2>进行中</h2><span>{ongoingCount}</span></div>
-          {!ongoingCount && <Empty>暂无进行中的项目或任务</Empty>}
-          {ongoing.length > 0 && taskRows(ongoing, {showType: true})}
-          {ongoingProjects.length > 0 && projectRows(ongoingProjects, {showType: true})}
-        </section>
-        <section class="group"><div class="group-head"><h2>已逾期</h2><span>{overdue.length}</span></div>{taskRows(overdue)}</section>
+        {homeSections.map(([key, label]) => <section key={key} class="group" aria-label={label}>
+          <div class="group-head"><h2>{label}</h2><span>{groups[key].length}</span></div>
+          {groupedTasks(groups[key], key)}
+        </section>)}
       </div><aside class="auxiliary">
         {today && <Calendar today={today} month={month} selected={selected} tasks={tasks} onChange={changeFilter}/>}
         <section><div class="utility-head"><h2>活跃项目</h2><IconButton icon="arrow-right" label="查看项目" onClick={() => navigate('/projects')}/></div>
@@ -338,11 +397,7 @@ function App() {
       const archiveFormat = new Intl.DateTimeFormat('zh-CN', {
         timeZone: settings?.timezone ?? 'UTC', dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23',
       });
-      return <>
-      <Tabs label="归档" values={{tasks: '归档任务', projects: '归档项目'}} value={archiveTab} change={value => changeFilter('tab', value)}/>
-      {archiveTab === 'projects' ? projectRows(projects.filter(item => item.archived_at), {archiveFormat})
-        : taskRows(tasks, {archiveFormat})}
-      </>;
+      return groupedTasks(tasks, 'archive', archiveFormat);
     }
     if (current === '/library') return <><div class="filters">
       <Select label="类型" options={{'': '全部资料', note: '笔记', bookmark: '书签'}} value={type} change={value => changeFilter('type', value)}/>
