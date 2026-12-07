@@ -78,7 +78,9 @@ def exercise():
                 assert request(url, path)
             assert b"ProCat API" in request(url, "/docs")
             assert len(request(url, "/docs-assets/swagger-ui-bundle.js")) > 100_000
-            record = json.loads(request(url, "/api/v1/tasks", payload={"title": "核对目录"}))
+            record = json.loads(request(url, "/api/v1/tasks", payload={
+                "title": "核对目录", "status": "todo", "priority": "low",
+            }))
             assert Workbench.open(directory).tasks.get(record["id"]).title == "核对目录"
         with serve(directory) as url:
             assert json.loads(request(url, "/api/v1/tasks/" + record["id"])) == record
@@ -158,7 +160,9 @@ def exercise_agent():
                           str(current["revision"]))["deleted"] == second_note["id"]
             assert procat(*target, "get", "notes", note["id"])["id"] == note["id"]
             tomorrow = (date.fromisoformat(ready["today"]) + timedelta(days=1)).isoformat()
-            task = procat(*target, "create", "tasks", "--json", json.dumps({"title": "爬山", "due_date": tomorrow}))
+            task = procat(*target, "create", "tasks", "--json", json.dumps({
+                "title": "爬山", "status": "todo", "priority": "low", "due_date": tomorrow,
+            }))
             readback = procat(*target, "get", "tasks", task["id"])
             assert readback["project_id"] is None and readback["due_date"] == tomorrow and readback["title"] == "爬山"
             assert "## 进行中" in procat(*target, "weekly")["body"]

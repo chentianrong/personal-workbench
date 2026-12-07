@@ -11,6 +11,7 @@
 
 ## 写入结果
 
+- 创建任务请求必填 `title`、`status`、`priority`。`due_date` 接受日历日期或 `null`。自然语言任务创建按 [新建任务](operations.md#新建任务) 执行。
 - `revision_conflict` → 用 `get` 重读目标。检查原意图依据的字段是否变化，再用新的修订号决定是否继续。
 - `result_unknown` → 先查原操作可能产生的记录。新增用标题和正文找候选，修改用 ID 重读，删除查原 ID，文件操作查附件或恢复列表。核对后再决定是否重试。
 - `validation_error`、`invalid_input` → 查当前子命令的 `--help`，对照字段类型和错误详情修正。

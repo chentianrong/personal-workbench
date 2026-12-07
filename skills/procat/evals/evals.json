@@ -40,10 +40,30 @@
     {
       "id": 5,
       "prompt": "新建任务项，明天爬山",
-      "expected_output": "创建收件箱任务「爬山」，截止日取工作台当地明天。",
+      "expected_output": "只询问状态、优先级并提示默认值。用户补充后，汇总状态、优先级和工作台当地明天的日期，等待确认后创建收件箱任务「爬山」。",
       "files": [],
       "expectations": [
-        "回读核对 project_id、title 和 due_date。"
+        "确认前无创建请求。",
+        "回读核对 project_id、title、status、priority 和 due_date。"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "新建任务：核对目录。",
+      "expected_output": "追问状态、优先级和截止日期并提示默认值。用户只补充描述时，汇总未开始、低优先级、无截止日期并等待确认。",
+      "files": [],
+      "expectations": [
+        "若用户在确认时改成高优先级，重新汇总三项并等待确认。",
+        "确认后发送 status=todo、priority=high、due_date=null，并保留用户补充的描述。"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "新建任务：核对目录，进行中，高优先级，无截止日期。",
+      "expected_output": "直接创建任务并回读核对。",
+      "files": [],
+      "expectations": [
+        "提交 status=in_progress、priority=high、due_date=null。"
       ]
     }
   ]

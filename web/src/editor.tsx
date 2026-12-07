@@ -3,7 +3,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import 'github-markdown-css/github-markdown-light.css';
 import { all, api, ApiError, attachmentUrl, endpoints, upload, type Attachment, type Entry, type Kind, type Project, type Tag, type Task } from './api';
-import { Empty, ErrorLine, Icon, IconButton, labels, priorities, statuses, useResource } from './shared';
+import { Empty, ErrorLine, Icon, IconButton, labels, priorities, statuses, taskDefaults, useResource } from './shared';
 
 type Detail = {kind: Kind; id?: string; projectId?: string};
 type RecordData = Project | Task | Entry | Tag;
@@ -16,7 +16,7 @@ function draftFor(detail: Detail, data?: RecordData): Draft {
   return {
     title: item.title ?? item.name ?? '', description: item.description ?? '', body: item.body ?? '',
     url: item.url ?? '', project_id: item.project_id ?? detail.projectId ?? '', due_date: item.due_date ?? '',
-    status: item.status ?? 'todo', priority: item.priority ?? 'none', tag_ids: item.tag_ids ?? [],
+    status: item.status ?? taskDefaults.status, priority: item.priority ?? taskDefaults.priority, tag_ids: item.tag_ids ?? [],
   };
 }
 

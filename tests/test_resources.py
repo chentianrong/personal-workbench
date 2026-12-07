@@ -19,9 +19,9 @@ def test_tasks_and_projects(wb, monkeypatch):
     monkeypatch.setattr(storage, "now", lambda: datetime(2026, 1, 1, 22, tzinfo=UTC))
     wb.settings.update(timezone="Asia/Shanghai", expected_revision=1)
     p = wb.projects.create(name=" Project ")
-    t = wb.tasks.create(title="今日", project_id=p.id, due_date=date(2026, 1, 2))
-    high = wb.tasks.create(title="Urgent", priority="high", due_date=date(2026, 1, 2))
-    late = wb.tasks.create(title="Late", due_date=date(2026, 1, 1))
+    t = wb.tasks.create(title="今日", status="todo", priority="low", project_id=p.id, due_date=date(2026, 1, 2))
+    high = wb.tasks.create(title="Urgent", status="todo", priority="high", due_date=date(2026, 1, 2))
+    late = wb.tasks.create(title="Late", status="todo", priority="low", due_date=date(2026, 1, 1))
     assert [item.id for item in wb.tasks.list(view="today").items] == [high.id, t.id]
     assert wb.tasks.list(view="overdue", status="todo").items == [late]
     assert wb.tasks.list(view="today", project_id=p.id).items == [t]
@@ -59,7 +59,7 @@ def test_library_search_and_archived_tags(wb):
     assert [r.id for r in wb.search("% _").items] == [note.id]
     assert wb.notes.list(tag_id=tag.id, project_id=p.id).items == [note]
     archived = wb.projects.archive(p.id, expected_revision=1)
-    done = wb.tasks.create(title="One", status="done")
+    done = wb.tasks.create(title="One", status="done", priority="low")
     assert wb.search("ONE").total == 0
     assert {r.id for r in wb.search("ONE", include_archived=True).items} == {note.id, done.id}
     tag = wb.tags.update(tag.id, name="Renamed", expected_revision=1)

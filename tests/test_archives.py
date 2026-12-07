@@ -19,7 +19,7 @@ def test_backup_consistency_and_repeat_restore(tmp_path):
     attachment = wb.attachments.upload("note", note.id, io.BytesIO(b"attachment"), filename="文件.txt")
     destination = tmp_path / "backup.zip"
     with ThreadPoolExecutor() as pool:
-        change = pool.submit(wb.tasks.create, title="Concurrent")
+        change = pool.submit(wb.tasks.create, title="Concurrent", status="todo", priority="low")
         assert wb.backup(destination) == destination
         change.result()
     with pytest.raises(WorkbenchError, match="already exists"):

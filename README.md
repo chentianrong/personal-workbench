@@ -34,7 +34,7 @@ from personal_workbench import Workbench
 
 with Workbench.open("./my-workbench") as wb:
     project = wb.projects.create(name="资料整理")
-    task = wb.tasks.create(title="核对目录", project_id=project.id)
+    task = wb.tasks.create(title="核对目录", status="todo", priority="low", project_id=project.id)
     wb.tasks.update(task.id, status="done", expected_revision=task.revision)
 ```
 
@@ -45,7 +45,7 @@ with Workbench.open("./my-workbench") as wb:
 ```sh
 curl http://127.0.0.1:8765/api/v1/tasks
 curl -X POST -H 'Content-Type: application/json' -H 'X-Workbench-Request: 1' \
-  -d '{"title":"核对目录"}' http://127.0.0.1:8765/api/v1/tasks
+  -d '{"title":"核对目录","status":"todo","priority":"low"}' http://127.0.0.1:8765/api/v1/tasks
 ```
 
 ## 构建与验证

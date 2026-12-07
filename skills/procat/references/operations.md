@@ -11,7 +11,7 @@ procat --workspace "WORKSPACE_ID" create RESOURCE --json "@payload.json"
 `RESOURCE` 取下列资源名。把字段写入 UTF-8 的 `payload.json`，然后回读返回的 `id`。
 
 - `projects`：必填 `name`，可选 `description`。
-- `tasks`：必填 `title`，可选 `description`、`project_id`、`status`、`priority`、`due_date`。
+- `tasks` 必填 `title`、`status`、`priority`。可选 `description`、`project_id`、`due_date`。
 - `notes`：必填 `title`，可选 `body`、`project_id`、`tag_ids`。
 - `bookmarks`：必填 `title` 和 `url`，可选 `body`、`project_id`、`tag_ids`。
 - `tags`：必填 `name`。
@@ -22,7 +22,19 @@ procat --workspace "WORKSPACE_ID" create RESOURCE --json "@payload.json"
 {"title":"调研 Transformer","body":"今天天气不错，调研 Transformer"}
 ```
 
-「新建任务项，明天爬山」使用 `title: "爬山"`。从工作台就绪结果读取 `today`，按日历加一天写入 `due_date`。没有项目时省略 `project_id`，任务进入收件箱。状态用 `todo`、`in_progress`、`done`，优先级用 `none`、`low`、`medium`、`high`。
+### 新建任务
+
+核对用户是否已明确给出状态、优先级和截止日期。用户说「无截止日期」即已给出截止日期。三项都明确且任务目标明确时，可直接创建。
+
+1. 有缺项时，只追问缺失项，并说明这些项的默认值。状态默认为未开始（`todo`），优先级默认为低（`low`），截止日期默认为无（`null`）。
+2. 用户回复后，保留已给出的值，给仍缺失的项填入默认值。列出最终状态、优先级和截止日期，并请用户确认。即使用户补齐三项或回复「按默认」，也要先给出这次汇总。用户在确认时修改任一项，使用更新后的值重新汇总并等待确认。
+3. 收到对最终值的确认后才执行创建。始终显式提交三项，回读核对标题、项目及三项字段。没有项目时省略 `project_id`，任务进入收件箱。
+
+「新建任务项，明天爬山」只需先追问状态和优先级。从工作台就绪结果读取 `today`，按日历加一天写入 `due_date`。状态用 `todo`、`in_progress`、`done`，优先级用 `none`、`low`、`medium`、`high`。明确无截止日期时，提交示例如下。
+
+```json
+{"title":"核对目录","status":"todo","priority":"low","due_date":null}
+```
 
 ## 修改或删除
 

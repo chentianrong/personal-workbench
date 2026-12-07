@@ -48,8 +48,8 @@ class ProjectPatch(Input):
 class TaskCreate(Input):
     title: str
     description: str = ''
-    status: Status = 'todo'
-    priority: Priority = 'none'
+    status: Status
+    priority: Priority
     project_id: str | None = None
     due_date: date | None = None
 

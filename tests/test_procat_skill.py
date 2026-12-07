@@ -82,7 +82,9 @@ def test_target_and_resources(command, workspace, tmp_path, monkeypatch):
     first = run(command, target, "create", "tasks", values={
         "title": "核对目录", "project_id": project["id"], "status": "未开始", "priority": "高",
     })
-    run(command, target, "create", "tasks", values={"title": "核对目录", "project_id": other["id"]})
+    run(command, target, "create", "tasks", values={
+        "title": "核对目录", "project_id": other["id"], "status": "todo", "priority": "low",
+    })
     scoped = run(command, target, "resolve", "tasks", "核对目录", query={"project_id": project["id"]})
     assert scoped["match"] == "unique"
     assert first["status"] == "todo" and first["priority"] == "high"
@@ -139,7 +141,7 @@ def test_files_and_restored_workspace(command, workspace, tmp_path):
 def test_batch_reads_all_before_writing(command, workspace):
     wb, target = workspace
     project = wb.projects.create(name="批次")
-    tasks = [wb.tasks.create(title=f"任务{i}", project_id=project.id, priority="high") for i in range(5)]
+    tasks = [wb.tasks.create(title=f"任务{i}", project_id=project.id, status="todo", priority="high") for i in range(5)]
     completed = wb.tasks.create(title="已完成", project_id=project.id, status="done", priority="high")
     results = run(command, target, "batch-update", query={"project_id": project.id, "priority": "high", "limit": 2},
                   where={"status": ["未开始", "进行中"]}, values={"due_date": "2026-12-04"})
@@ -153,7 +155,7 @@ def test_version_conflict_and_lost_response(command, workspace):
     wb, target = workspace
     client, settings = lifecycle.ready_client(wb.id)
     original_request = client.request
-    task = wb.tasks.create(title="初始", priority="high")
+    task = wb.tasks.create(title="初始", status="todo", priority="high")
     path = command.record_path("tasks", task.id)
 
     def interfere(method, resource, **kwargs):
@@ -179,7 +181,7 @@ def test_version_conflict_and_lost_response(command, workspace):
 
     client.request = lost_response
     with pytest.raises(command.ProCatError) as error:
-        command.create(client, "tasks", {"title": "已保存"})
+        command.create(client, "tasks", {"title": "已保存", "status": "todo", "priority": "low"})
     assert error.value.code == "result_unknown"
     assert error.value.details["recheck"]["match"] == "unique"
     assert posts == 1
@@ -191,11 +193,11 @@ def test_weekly_local_boundary_and_save(command, workspace, monkeypatch):
     project = wb.projects.create(name="归档样例")
     from personal_workbench import storage
     monkeypatch.setattr(storage, "now", lambda: datetime(2026, 11, 29, 16, tzinfo=UTC))
-    wb.tasks.create(title="当地周一完成", project_id=project.id, status="done")
+    wb.tasks.create(title="当地周一完成", project_id=project.id, status="done", priority="low")
     wb.projects.archive(project.id, expected_revision=1)
     monkeypatch.setattr(storage, "now", lambda: datetime(2026, 11, 29, 15, 59, tzinfo=UTC))
-    wb.tasks.create(title="当地上周完成", status="done")
-    wb.tasks.create(title="当前进行中", status="in_progress", due_date=date(2000, 1, 1))
+    wb.tasks.create(title="当地上周完成", status="done", priority="low")
+    wb.tasks.create(title="当前进行中", status="in_progress", priority="low", due_date=date(2000, 1, 1))
     result = run(command, target, "weekly", "--week", "2026-12-02")
     assert result["start"] == "2026-11-30" and result["end"] == "2026-12-06"
     assert result["body"].splitlines()[0] == "# " + result["title"]
@@ -211,7 +213,9 @@ def test_weekly_local_boundary_and_save(command, workspace, monkeypatch):
 def test_cli_from_another_directory(workspace, tmp_path):
     wb, target = workspace
     request = tmp_path / "新任务.json"
-    request.write_text(json.dumps({"title": "核对目录"}, ensure_ascii=False), encoding="utf-8-sig")
+    request.write_text(json.dumps({
+        "title": "核对目录", "status": "todo", "priority": "low",
+    }, ensure_ascii=False), encoding="utf-8-sig")
     result = subprocess.run([sys.executable, "-m", "personal_workbench.procat", *target,
                              "create", "tasks", "--json", "@" + str(request)],
                             cwd=tmp_path, capture_output=True, encoding="utf-8")

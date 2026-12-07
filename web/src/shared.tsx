@@ -5,6 +5,7 @@ import type { Priority, Status } from './api';
 
 export const statuses: Record<Status, string> = {todo: '未开始', in_progress: '进行中', done: '已完成'};
 export const priorities: Record<Priority, string> = {none: '无优先级', low: '低', medium: '中', high: '高'};
+export const taskDefaults = {status: 'todo', priority: 'low'} as const;
 export const labels = {project: '项目', task: '任务', note: '笔记', bookmark: '书签', tag: '标签'};
 
 export function Icon({name, size = 17}: {name: keyof typeof icons; size?: number}) {

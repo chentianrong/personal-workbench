@@ -24,6 +24,8 @@ async function call(path, method = 'GET', data, revision) {
   return response.status === 204 ? null : response.json();
 }
 
+const createTask = data => call('tasks', 'POST', {status: 'todo', priority: 'low', ...data});
+
 before(async () => {
   await mkdir(join(root, 'dist'), {recursive: true});
   workspace = await mkdtemp(join(root, 'dist', 'procat-browser-'));
@@ -83,55 +85,73 @@ async function expectContentActions(dialog, mode = '编辑') {
 test('desktop dashboard and navigation history', async () => {
   const matching = await call('projects', 'POST', {name: '首页匹配项目'});
   const unrelated = await call('projects', 'POST', {name: '首页其他项目'});
-  const due = await call('tasks', 'POST', {title: '本日优先', due_date: today, priority: 'high'});
-  await call('tasks', 'POST', {title: '项目今日任务', project_id: matching.id, due_date: today});
-  await call('tasks', 'POST', {title: '超期项目', due_date: '2000-01-01', status: 'in_progress', priority: 'medium'});
-  await call('tasks', 'POST', {title: '已经完成', status: 'done'});
+  const due = await createTask({title: '本日优先', due_date: today, priority: 'high'});
+  await createTask({title: '项目今日任务', project_id: matching.id, due_date: today});
+  await createTask({title: '超期项目', project_id: matching.id, due_date: '2000-01-01', status: 'in_progress', priority: 'medium'});
+  await createTask({title: '无截止日期的进行中任务', project_id: matching.id, status: 'in_progress'});
+  await createTask({title: '已经完成', status: 'done'});
   const page = await pageAt(1440, 900);
   try {
     await expect(page.getByRole('heading', {name: '首页'})).toBeVisible();
-    const ongoing = page.getByRole('region', {name: '进行中'});
-    const dueRow = ongoing.locator('article').filter({has: page.getByRole('button', {name: '本日优先', exact: true})});
+    const todo = page.getByRole('region', {name: '未开始', exact: true});
+    const ongoing = page.getByRole('region', {name: '进行中', exact: true});
+    const overdue = page.getByRole('region', {name: '已逾期', exact: true});
+    const dueRow = todo.locator('article').filter({has: page.getByRole('button', {name: '本日优先', exact: true})});
     await expect(dueRow.getByText('今日到期')).toBeVisible();
     await expect(dueRow.getByText('未开始', {exact: true})).toBeVisible();
     await expect(dueRow.locator('[data-kind="task"]')).toHaveText('任务');
-    await expect(ongoing.locator('article').filter({has: page.getByRole('button', {name: matching.name, exact: true})})
+    await expect(todo.locator('article').filter({has: page.getByRole('button', {name: matching.name, exact: true})})
       .locator('[data-kind="project"]')).toHaveText('项目');
+    const collapse = todo.getByRole('button', {name: '折叠 ' + matching.name});
+    await collapse.focus();
+    await page.keyboard.press('Space');
+    await expect(todo.getByRole('button', {name: '展开 ' + matching.name})).toHaveAttribute('aria-expanded', 'false');
+    await expect(todo.getByRole('button', {name: '项目今日任务'})).toHaveCount(0);
+    await expect(ongoing.getByRole('button', {name: '无截止日期的进行中任务', exact: true})).toBeVisible();
+    await expect(ongoing.getByRole('button', {name: '超期项目', exact: true})).toHaveCount(0);
+    await expect(overdue.getByRole('button', {name: '超期项目', exact: true})).toBeVisible();
+    await todo.getByRole('button', {name: '展开 ' + matching.name}).click();
     await expect(page.getByText('已经完成')).toHaveCount(0);
     await expect(page.locator('[data-priority="high"]')).toBeVisible();
     await expect(page.getByRole('region', {name: '截止日期月历'}).locator('.date-button')).not.toHaveCount(7);
     await page.getByRole('button', {name: '下个月'}).click();
     await page.getByRole('button', {name: '上个月'}).click();
     await page.getByRole('button', {name: today, exact: true}).click();
-    await expect(ongoing.getByRole('button', {name: unrelated.name})).toHaveCount(0);
-    await expect(ongoing.getByRole('button', {name: matching.name})).toBeVisible();
-    await expect(ongoing.locator('.group-head span')).toHaveText('3');
+    await expect(todo.getByRole('button', {name: matching.name, exact: true})).toBeVisible();
+    await expect(todo.locator('.group-head span')).toHaveText('2');
+    await expect(ongoing.locator('.group-head span')).toHaveText('0');
     await expect(page.getByRole('button', {name: '超期项目', exact: true})).toHaveCount(0);
     await page.getByRole('button', {name: '全部', exact: true}).click();
-    await expect(ongoing.getByRole('button', {name: unrelated.name})).toBeVisible();
-    await ongoing.getByRole('button', {name: matching.name}).click();
+    await expect(page.getByRole('button', {name: unrelated.name})).toBeVisible();
+    await expect(todo.getByRole('button', {name: unrelated.name})).toHaveCount(0);
+    await todo.getByRole('button', {name: matching.name, exact: true}).click();
     await expect(page.getByRole('heading', {name: matching.name})).toBeVisible();
     await page.getByRole('button', {name: '返回上一页'}).click();
-    await ongoing.getByRole('button', {name: '本日优先', exact: true}).click();
+    await todo.getByRole('button', {name: '项目今日任务', exact: true}).click();
     await expect(page.getByRole('dialog', {name: '任务详情'})).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', {name: '超期项目', exact: true})).toBeVisible();
     await page.getByRole('textbox', {name: '快速添加任务'}).fill('键盘录入');
     await page.getByRole('textbox', {name: '快速添加任务'}).press('Enter');
     await expect(page.getByRole('button', {name: '键盘录入', exact: true})).toBeVisible();
+    await expect(todo.locator('.task-row').filter({hasText: '键盘录入'}).locator('[data-priority="low"]')).toBeVisible();
     await expect(page.getByRole('textbox', {name: '快速添加任务'})).toBeFocused();
     await page.getByRole('button', {name: '完成 本日优先'}).click();
     await expect(page.getByText('本日优先')).toHaveCount(0);
     await page.getByRole('button', {name: '独立任务', exact: true}).click();
+    const quick = page.getByRole('textbox', {name: '快速添加任务'});
+    await quick.fill('独立任务快速录入');
+    await quick.press('Enter');
+    const quickRow = page.locator('.task-row').filter({hasText: '独立任务快速录入'});
+    await expect(quickRow.locator('[data-priority="low"]')).toBeVisible();
+    await expect(quickRow).toContainText('无截止日期');
     await page.getByRole('combobox', {name: '任务状态'}).selectOption('done');
     await expect(page.getByRole('button', {name: '本日优先', exact: true})).toBeVisible();
     await page.getByRole('button', {name: '归档', exact: true}).click();
-    await page.getByRole('button', {name: '归档项目', exact: true}).click();
     await page.getByRole('button', {name: '返回上一页'}).click();
     await expect(page.getByRole('combobox', {name: '任务状态'})).toHaveValue('done');
     await page.goForward();
-    await expect(page.getByRole('button', {name: '归档项目'})).toHaveAttribute('aria-pressed', 'true');
-    await page.getByRole('button', {name: '归档任务'}).click();
+    await expect(page.getByRole('heading', {name: '归档', exact: true})).toBeVisible();
     await page.getByRole('button', {name: '重新打开 本日优先'}).click();
     await expect.poll(async () => (await call('tasks/' + due.id)).status).toBe('todo');
   } finally { await page.context().close(); }
@@ -139,12 +159,13 @@ test('desktop dashboard and navigation history', async () => {
 
 test('project, read-only archive, and retaining a changed draft', async () => {
   const project = await call('projects', 'POST', {name: '可归档项目'});
-  const task = await call('tasks', 'POST', {title: '并发编辑'});
+  const task = await createTask({title: '并发编辑', priority: 'none'});
   const note = await call('notes', 'POST', {title: '项目文件', project_id: project.id});
-  const completed = await call('tasks', 'POST', {title: '项目已完成任务', project_id: project.id, status: 'done'});
+  const completed = await createTask({title: '项目已完成任务', project_id: project.id, status: 'done'});
   const page = await pageAt(1024, 768, '/tasks');
   try {
     await page.getByRole('button', {name: '并发编辑', exact: true}).click();
+    await expect(page.getByRole('combobox', {name: '优先级', exact: true})).toHaveValue('none');
     await page.getByLabel('标题', {exact: true}).fill('我的草稿');
     await page.getByLabel('所属项目').selectOption(project.id);
     await call('tasks/' + task.id, 'PATCH', {title: '其他客户端'}, task.revision);
@@ -286,7 +307,7 @@ test('desktop content preview, resize and discard confirmation', async () => {
     '| --- | --- |', '| SDK | 就绪 |', '', '~~~sh', 'procat --help', '~~~', '',
     '[文档](https://example.com)', '', '![远程图](https://example.com/demo.png)', '',
     '<script>window.invalidContent = true</script>'].join('\n');
-  const task = await call('tasks', 'POST', {title: '内容预览验证', description});
+  const task = await createTask({title: '内容预览验证', description});
   const page = await pageAt(1280, 800, '/tasks');
   try {
     const opener = page.getByRole('button', {name: task.title, exact: true});
@@ -327,12 +348,79 @@ test('desktop content preview, resize and discard confirmation', async () => {
     await page.mouse.click(30, 200);
     await expect(opener).toBeFocused();
     await page.getByRole('button', {name: '新建任务'}).click();
-    await expect(page.getByRole('dialog', {name: '新建任务'}).getByRole('textbox', {name: '内容'})).toBeVisible();
+    const newTask = page.getByRole('dialog', {name: '新建任务'});
+    await expect(newTask.getByRole('textbox', {name: '内容'})).toBeVisible();
+    const status = newTask.getByRole('combobox', {name: '状态', exact: true});
+    const priority = newTask.getByRole('combobox', {name: '优先级', exact: true});
+    await expect(status).toHaveValue('todo');
+    await expect(priority).toHaveValue('low');
+    await expect(newTask.getByLabel('截止日期')).toHaveValue('');
+    await newTask.getByLabel('标题', {exact: true}).fill('表单状态与优先级');
+    await status.selectOption('in_progress');
+    await priority.selectOption('high');
+    await newTask.getByLabel('截止日期').fill(today);
+    await newTask.getByRole('button', {name: '创建', exact: true}).click();
+    const newRow = page.locator('.task-row').filter({hasText: '表单状态与优先级'});
+    await expect(newRow.locator('[data-status="in_progress"]')).toBeVisible();
+    await expect(newRow.locator('[data-priority="high"]')).toBeVisible();
+    await expect(newRow).toContainText(today);
+  } finally { await page.context().close(); }
+});
+
+test('unified archive groups all archived children and only completed active children', async () => {
+  const project = await call('projects', 'POST', {name: '完整归档项目'});
+  const empty = await call('projects', 'POST', {name: '空归档项目'});
+  await call('projects/' + empty.id + '/archive', 'POST', undefined, empty.revision);
+  const todo = await createTask({title: '归档未开始', project_id: project.id});
+  const earlier = await createTask({title: '归档未开始第二项', project_id: project.id});
+  const ongoing = await createTask({title: '归档进行中', project_id: project.id, status: 'in_progress'});
+  const done = await createTask({title: '归档已完成', project_id: project.id, status: 'done'});
+  const archived = await call('projects/' + project.id + '/archive', 'POST', undefined, project.revision);
+  const page = await pageAt(390, 844, '/archive');
+  try {
+    await page.route('**/api/v1/tasks?**', route => {
+      const query = new URL(route.request().url());
+      if (query.searchParams.get('project_id') !== project.id) return route.continue();
+      query.searchParams.set('limit', '1');
+      return route.continue({url: query.href});
+    });
+    await page.reload();
+    const expand = page.getByRole('button', {name: '展开 ' + project.name, exact: true});
+    await expect(expand).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByRole('button', {name: empty.name, exact: true})).toBeVisible();
+    await expect(page.getByRole('button', {name: todo.title, exact: true})).toHaveCount(0);
+    await expand.click();
+    for (const task of [todo, earlier, ongoing, done]) {
+      const row = page.locator('.task-row').filter({has: page.getByRole('button', {name: task.title, exact: true})});
+      await expect(row).toHaveCount(1);
+      await expect(row.locator('[data-status]')).toHaveAttribute('data-status', task.status);
+      await expect(row.locator('button.check')).toBeDisabled();
+      await expect(row.locator('time')).toHaveCount(task.status === 'done' ? 1 : 0);
+    }
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await page.getByRole('button', {name: todo.title, exact: true}).click();
+    await expect(page.getByRole('dialog').getByLabel('标题', {exact: true})).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', {name: project.name, exact: true}).click();
+    await page.getByRole('button', {name: '项目操作'}).click();
+    await page.getByRole('button', {name: '恢复项目', exact: true}).click();
+    await expect.poll(async () => (await call('projects/' + project.id)).archived_at).toBeNull();
+    assert.ok(archived.archived_at);
+    await page.getByRole('button', {name: '返回上一页'}).click();
+    await expect(page.getByRole('button', {name: done.title, exact: true})).toBeVisible();
+    await expect(page.getByRole('button', {name: todo.title, exact: true})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: ongoing.title, exact: true})).toHaveCount(0);
+    await page.getByRole('button', {name: '重新打开 ' + done.title}).click();
+    await expect(page.getByRole('button', {name: project.name, exact: true})).toHaveCount(0);
+    await page.getByRole('link', {name: '工作台', exact: true}).click();
+    const todoSection = page.getByRole('region', {name: '未开始', exact: true});
+    await expect(todoSection.getByRole('button', {name: todo.title, exact: true})).toBeVisible();
+    await expect(todoSection.getByRole('button', {name: done.title, exact: true})).toBeVisible();
   } finally { await page.context().close(); }
 });
 
 test('archive timestamps follow workspace timezone and current lifecycle event', async () => {
-  const task = await call('tasks', 'POST', {title: '归档时钟任务', status: 'done'});
+  const task = await createTask({title: '归档时钟任务', status: 'done'});
   const project = await call('projects', 'POST', {name: '归档时钟项目'});
   const archived = await call('projects/' + project.id + '/archive', 'POST', undefined, project.revision);
   const settings = await call('settings');
@@ -353,7 +441,6 @@ test('archive timestamps follow workspace timezone and current lifecycle event',
     assert.notEqual(recompleted.completed_at, task.completed_at);
     await page.reload();
     await expect(taskRow.locator('time')).toHaveAttribute('datetime', recompleted.completed_at);
-    await page.getByRole('button', {name: '归档项目', exact: true}).click();
     const projectRow = page.locator('article').filter({has: page.getByRole('button', {name: project.name, exact: true})});
     await expect(projectRow.locator('time')).toHaveText(fmt.format(new Date(archived.archived_at)));
     const restored = await call('projects/' + project.id + '/restore', 'POST', undefined, archived.revision);
@@ -369,7 +456,7 @@ test('archive timestamps follow workspace timezone and current lifecycle event',
       if (record) record.completed_at = null;
       await route.fulfill({response, json: data});
     });
-    await page.getByRole('button', {name: '归档任务', exact: true}).click();
+    await page.reload();
     await expect(taskRow).toContainText('归档时间未知');
   } finally {
     await page.context().close();
@@ -388,7 +475,7 @@ test('local prototype mirrors desktop and mobile interactions offline', {
     await page.goto(prototypeFile.href);
     const ongoing = page.getByRole('region', {name: '进行中'});
     await expect(ongoing.locator('[data-kind="task"].type-tag').first()).toHaveText('任务');
-    const project = ongoing.locator('.record-row').getByRole('button', {name: '工作台 SDK'});
+    const project = ongoing.locator('.record-row').getByRole('button', {name: '工作台 SDK', exact: true});
     await expect(project).toBeVisible();
     await page.locator('.date-button[data-day="2026-12-04"]').click();
     await expect(project).toHaveCount(0);
@@ -427,9 +514,13 @@ test('local prototype mirrors desktop and mobile interactions offline', {
     await page.keyboard.press('Escape');
     await page.getByRole('dialog', {name: '放弃更改'}).getByRole('button', {name: '放弃更改'}).click();
     await page.getByRole('button', {name: '归档', exact: true}).click();
-    await expect(page.locator('.archive-time time').first()).toBeVisible();
-    await page.getByRole('button', {name: '归档项目', exact: true}).click();
-    await expect(page.locator('.archive-time time').first()).toBeVisible();
+    const archivedProjectRow = page.locator('.record-row').filter({has: page.getByRole('button', {name: '笔记迁移', exact: true})});
+    await expect(archivedProjectRow.locator('.archive-time time')).toBeVisible();
+    await page.getByRole('button', {name: '展开 笔记迁移', exact: true}).click();
+    await expect(page.getByRole('button', {name: '核对旧笔记索引', exact: true})).toBeVisible();
+    await expect(page.getByRole('button', {name: '合并旧目录', exact: true})).toBeVisible();
+    const completedRow = page.locator('.task-row').filter({has: page.getByRole('button', {name: '合并旧目录', exact: true})});
+    await expect(completedRow.locator('.archive-time time')).toBeVisible();
     await page.getByRole('button', {name: '设置', exact: true}).click();
     await page.setViewportSize({width: 390, height: 844});
     await expect(page.getByRole('heading', {name: '数据目录'})).toBeVisible();
@@ -457,7 +548,7 @@ test('offline API docs can issue a write', async () => {
     const operation = page.locator('.opblock-post').filter({has: page.locator('.opblock-summary-path', {hasText: /^\/api\/v1\/tasks$/})});
     await operation.locator('.opblock-summary-control').click();
     await operation.getByRole('button', {name: 'Try it out'}).click();
-    await operation.locator('textarea').fill(JSON.stringify({title: '通过离线文档创建'}));
+    await operation.locator('textarea').fill(JSON.stringify({title: '通过离线文档创建', status: 'todo', priority: 'low'}));
     await operation.getByRole('button', {name: 'Execute', exact: true}).click();
     await expect.poll(async () => (await call('search?q=' + encodeURIComponent('通过离线文档创建'))).total).toBe(1);
   } finally { await page.context().close(); }
@@ -465,7 +556,7 @@ test('offline API docs can issue a write', async () => {
 
 test('long lists restore scroll and load subsequent pages', async () => {
   for (let i = 0; i < 205; i++) {
-    await call('tasks', 'POST', {title: '分页任务 ' + i, status: 'done'});
+    await createTask({title: '分页任务 ' + i, status: 'done'});
   }
   const page = await pageAt(1440, 900, '/tasks?status=done');
   try {
@@ -478,6 +569,9 @@ test('long lists restore scroll and load subsequent pages', async () => {
     await page.getByRole('button', {name: '返回上一页'}).click();
     await expect(page.getByRole('combobox', {name: '任务状态'})).toHaveValue('done');
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(1400);
+    await page.getByRole('button', {name: '归档', exact: true}).click();
+    await expect(page.getByRole('button', {name: '分页任务 0', exact: true})).toBeAttached();
+    await expect(page.getByRole('button', {name: '分页任务 204', exact: true})).toBeAttached();
   } finally { await page.context().close(); }
 });
 

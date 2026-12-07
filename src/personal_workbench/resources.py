@@ -263,8 +263,8 @@ class Tasks(Records):
     table = "tasks"
     model = Task
 
-    def create(self, *, title: str, description: str = "", status: Status = "todo",
-               priority: Priority = "none", due_date: date | None = None,
+    def create(self, *, title: str, status: Status, priority: Priority,
+               description: str = "", due_date: date | None = None,
                project_id: str | None = None) -> Task:
         with self.store.write() as db:
             fields = task_fields(db, title=title, description=description, status=status,
