@@ -7,7 +7,7 @@ ProCat 是一个本机工作台。Web 界面、Python SDK 和 HTTP API 共用 SQ
 使用 Python 3.11 或更新版本。从 [GitHub Releases](https://github.com/chentianrong/personal-workbench/releases) 下载 wheel 和校验文件，核对 SHA-256 后安装。
 
 ```sh
-python -m pip install personal_workbench-0.2.3-py3-none-any.whl
+python -m pip install personal_workbench-1.0.0-py3-none-any.whl
 procat --version
 procat workspace list --json
 ```
