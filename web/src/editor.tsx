@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import 'github-markdown-css/github-markdown-light.css';
 import { all, api, ApiError, attachmentUrl, endpoints, upload, type Attachment, type Entry, type Kind, type Project, type Tag, type Task } from './api';
 import { Empty, ErrorLine, Icon, IconButton, labels, priorities, statuses, taskDefaults, useResource } from './shared';
+import { readFrontMatter } from './front-matter';
+import { loadMermaidRenderer } from './mermaid-frame';
 
 type Detail = {kind: Kind; id?: string; projectId?: string};
 type RecordData = Project | Task | Entry | Tag;
@@ -20,28 +22,71 @@ function draftFor(detail: Detail, data?: RecordData): Draft {
   };
 }
 
-function Markdown({body, files}: {body: string; files: Attachment[]}) {
-  const element = useRef<HTMLDivElement>(null);
+function parseMarkdown(body: string) {
+  const {markdown, properties} = readFrontMatter(body);
+  const diagrams: string[] = [];
   const renderer = new marked.Renderer();
   renderer.html = () => '';
+  renderer.code = function(token) {
+    const code = marked.Renderer.prototype.code.call(this, token);
+    if (token.lang?.trim().split(/\s+/, 1)[0].toLowerCase() !== 'mermaid') return code;
+    const index = diagrams.push(token.text) - 1;
+    return '<div data-diagram="' + index + '">' + code + '</div>';
+  };
   renderer.image = ({href, text}) => {
     const placeholder = document.createElement('span');
     placeholder.dataset.source = href;
     placeholder.textContent = text || '图片';
     return placeholder.outerHTML;
   };
-  const rendered = marked.parse(body, {async: false, breaks: true, renderer});
+  const rendered = marked.parse(markdown, {async: false, breaks: true, renderer});
   const html = DOMPurify.sanitize(rendered, {
-    ALLOWED_TAGS: ['a', 'blockquote', 'br', 'code', 'del', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'li', 'ol', 'p', 'pre', 'span', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'],
-    ALLOWED_ATTR: ['href', 'title', 'data-source'],
+    ALLOWED_TAGS: ['a', 'blockquote', 'br', 'code', 'del', 'div', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'li', 'ol', 'p', 'pre', 'span', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'],
+    ALLOWED_ATTR: ['href', 'title', 'data-source', 'data-diagram'],
     ALLOWED_URI_REGEXP: /^(?:https?:\/\/|attachment:|#)/i,
   });
+  return {html, properties, diagrams};
+}
+
+function Markdown({body, files}: {body: string; files: Attachment[]}) {
+  const element = useRef<HTMLDivElement>(null);
+  const {html, properties, diagrams} = useMemo(() => parseMarkdown(body), [body]);
   useEffect(() => {
     const control = new AbortController();
     const urls: string[] = [];
     const container = element.current;
     if (!container) return;
     container.innerHTML = html;
+    for (const link of container.querySelectorAll('a')) {
+      const href = link.getAttribute('href') ?? '';
+      if (/^https?:\/\//i.test(href)) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+      else if (!href.startsWith('#')) link.removeAttribute('href');
+    }
+    for (const placeholder of container.querySelectorAll<HTMLDivElement>('div[data-diagram]')) {
+      const source = diagrams[Number(placeholder.dataset.diagram)];
+      void loadMermaidRenderer().then(async render => {
+        if (control.signal.aborted) return;
+        const diagram = await render(source);
+        if (control.signal.aborted) return;
+        const url = URL.createObjectURL(new Blob([diagram.svg], {type: 'image/svg+xml'}));
+        urls.push(url);
+        const image = document.createElement('img');
+        image.src = url;
+        image.alt = diagram.label;
+        image.width = diagram.width;
+        placeholder.className = 'markdown-diagram';
+        placeholder.replaceChildren(image);
+        placeholder.setAttribute('role', 'region');
+        placeholder.setAttribute('aria-label', diagram.label);
+        placeholder.tabIndex = 0;
+      }).catch(() => {
+        if (control.signal.aborted) return;
+        const message = document.createElement('p');
+        message.className = 'markdown-diagram-error';
+        message.textContent = '无法渲染 Mermaid 图表';
+        placeholder.prepend(message);
+      });
+    }
     for (const replace of container.querySelectorAll('span[data-source]')) {
       const src = replace.getAttribute('data-source') ?? '';
       const alt = replace.textContent || '图片';
@@ -71,15 +116,16 @@ function Markdown({body, files}: {body: string; files: Attachment[]}) {
       }
     }
     return () => { control.abort(); urls.forEach(url => URL.revokeObjectURL(url)); };
-  }, [html, files]);
-  useEffect(() => {
-    for (const link of element.current?.querySelectorAll('a') ?? []) {
-      const href = link.getAttribute('href') ?? '';
-      if (/^https?:\/\//i.test(href)) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
-      else if (!href.startsWith('#')) link.removeAttribute('href');
-    }
-  }, [html, files]);
-  return body.trim() ? <div class="markdown-body markdown" ref={element}/> : <Empty>暂无内容</Empty>;
+  }, [html, files, diagrams]);
+  return body.trim() ? <div class="markdown-body markdown">
+    {!!properties?.length && <dl class="markdown-properties" aria-label="文档属性">
+      {properties.map(({name, value, tags}, index) => <div key={index}>
+        <dt>{name}</dt>
+        <dd>{tags?.length ? <ul>{tags.map((tag, index) => <li key={index}>{tag}</li>)}</ul> : value}</dd>
+      </div>)}
+    </dl>}
+    <div ref={element}/>
+  </div> : <Empty>暂无内容</Empty>;
 }
 
 export function Editor({detail, projects, tags, close, refresh, onProjectRemoved}: {
@@ -279,7 +325,7 @@ export function Editor({detail, projects, tags, close, refresh, onProjectRemoved
                 <input type="checkbox" checked={draft.tag_ids.includes(tag.id)} onChange={event => {
                   const checked = event.currentTarget.checked;
                   setDraft(old => ({...old, tag_ids: checked ? [...old.tag_ids, tag.id] : old.tag_ids.filter(id => id !== tag.id)}));
-                }}/>{tag.name}</label>)}</fieldset>}
+                }}/><span>{tag.name}</span></label>)}</fieldset>}
             </>}
             {!hasContent && !archived && <div class="form-actions">
               <button type="submit" class="button primary" disabled={saving}>{id ? '保存' : '创建'}</button>

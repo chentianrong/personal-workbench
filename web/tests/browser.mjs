@@ -25,6 +25,7 @@ async function call(path, method = 'GET', data, revision) {
 }
 
 const createTask = data => call('tasks', 'POST', {status: 'todo', priority: 'low', ...data});
+const navLabels = ['首页', '项目', '任务', '归档', '知识库', '设置'];
 
 before(async () => {
   await mkdir(join(root, 'dist'), {recursive: true});
@@ -138,7 +139,14 @@ test('desktop dashboard and navigation history', async () => {
     await expect(page.getByRole('textbox', {name: '快速添加任务'})).toBeFocused();
     await page.getByRole('button', {name: '完成 本日优先'}).click();
     await expect(page.getByText('本日优先')).toHaveCount(0);
-    await page.getByRole('button', {name: '独立任务', exact: true}).click();
+    const topbar = page.getByRole('banner');
+    const nav = topbar.getByRole('navigation', {name: '工作台导航'});
+    await expect(nav.getByRole('button')).toHaveText(navLabels);
+    const navBox = await nav.boundingBox();
+    const searchBox = await topbar.getByRole('button', {name: '搜索工作台'}).boundingBox();
+    assert.ok(navBox.x + navBox.width < searchBox.x);
+    await nav.getByRole('button', {name: '任务', exact: true}).click();
+    await expect(page).toHaveURL(url + '/tasks');
     const quick = page.getByRole('textbox', {name: '快速添加任务'});
     await quick.fill('独立任务快速录入');
     await quick.press('Enter');
@@ -249,6 +257,45 @@ test('breadcrumb links navigate across project levels without losing the tab', a
   } finally { await page.context().close(); }
 });
 
+test('library tags wrap before a fixed type column and show at most five', async () => {
+  const tags = [];
+  for (const name of ['Harness', 'Skill', '工具链', '工程规范'.repeat(12), '文档', '参考']) {
+    tags.push(await call('tags', 'POST', {name}));
+  }
+  const note = await call('notes', 'POST', {title: '多标签笔记', tag_ids: tags.map(tag => tag.id)});
+  const plain = await call('notes', 'POST', {title: '无标签笔记'});
+  const bookmark = await call('bookmarks', 'POST', {title: '测试书签', url: 'https://example.com', tag_ids: tags.slice(0, 2).map(tag => tag.id)});
+  const page = await pageAt(1280, 800, '/library');
+  try {
+    const row = title => page.locator('.entry-row').filter({has: page.getByRole('button', {name: title, exact: true})});
+    const noteRow = row(note.title);
+    const chips = noteRow.locator('.entry-tag');
+    await expect(chips).toHaveCount(5);
+    await expect(noteRow.locator('.entry-type')).toHaveText('笔记');
+    await expect(row(plain.title).locator('.entry-type')).toHaveText('笔记');
+    await expect(row(plain.title).locator('.entry-tag')).toHaveCount(0);
+    await expect(row(bookmark.title).locator('.entry-type')).toHaveText('书签');
+    const bookmarkTags = row(bookmark.title).locator('.entry-tag');
+    await expect(bookmarkTags).toHaveCount(2);
+    await expect(bookmarkTags.filter({hasText: /^Harness$/})).toHaveCSS('background-color', 'rgb(252, 231, 243)');
+    await expect(bookmarkTags.filter({hasText: /^Skill$/})).toHaveCSS('color', 'rgb(157, 23, 77)');
+    const types = page.locator('.entry-type');
+    for (const width of [1280, 320]) {
+      await page.setViewportSize({width, height: 800});
+      const typeEdges = await types.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().right));
+      assert.equal(new Set(typeEdges).size, 1);
+      const typeLeft = (await noteRow.locator('.entry-type').boundingBox()).x;
+      const chipEdges = await chips.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().right));
+      assert.ok(chipEdges.every(edge => edge <= typeLeft));
+      if (width === 320) {
+        const lines = await chips.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().top));
+        assert.ok(new Set(lines).size > 1);
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    }
+  } finally { await page.context().close(); }
+});
+
 test('mobile, notes, search, attachments, and settings', async () => {
   const tag = await call('tags', 'POST', {name: '资料标签'});
   const note = await call('notes', 'POST', {title: '月报资料', body: '# 月报', tag_ids: [tag.id]});
@@ -278,8 +325,15 @@ test('mobile, notes, search, attachments, and settings', async () => {
     await page.getByRole('searchbox').fill('月报');
     await page.getByRole('button', {name: '搜索', exact: true}).click();
     await expect(page.getByRole('button', {name: note.title, exact: true})).toBeVisible();
-    await page.getByRole('button', {name: '打开导航'}).click();
-    await page.getByRole('button', {name: '设置', exact: true}).click();
+    const topbar = page.getByRole('banner');
+    const menu = topbar.getByRole('button', {name: '打开导航'});
+    const menuBox = await menu.boundingBox();
+    const searchBox = await topbar.getByRole('button', {name: '搜索工作台'}).boundingBox();
+    assert.ok(menuBox.x + menuBox.width < searchBox.x);
+    await menu.click();
+    const nav = topbar.getByRole('navigation', {name: '工作台导航'});
+    await expect(nav.getByRole('button')).toHaveText(navLabels);
+    await nav.getByRole('button', {name: '设置', exact: true}).click();
     await page.getByLabel('IANA 时区').fill('invalid/timezone');
     await page.getByRole('button', {name: '保存时区'}).click();
     await expect(page.getByRole('alert')).toContainText('IANA 时区');
@@ -299,6 +353,125 @@ test('mobile, notes, search, attachments, and settings', async () => {
     await page.getByRole('button', {name: '恢复到新目录'}).click();
     await expect(page.getByText(/procat workspace start --workspace/)).toBeVisible();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  } finally { await page.context().close(); }
+});
+
+test('Markdown properties and Mermaid render locally and preserve the draft', async () => {
+  const fence = String.fromCharCode(96).repeat(3);
+  const graph = [
+    'flowchart TD',
+    'Q["同一道题"] --> T["同一个教师模型采样 4 份参考答案"]',
+    'Q --> S["当前学生模型生成 8 份答案"]',
+    'Q --> R["Rubricator 对照教师和学生的答案"]',
+    'T --> R',
+    'S --> R',
+    'R --> C["生成一套共享评分细则（Rubric）<br/>4–12 条，每条权重 1–5"]',
+    'Q --> V["Verifier 每次只看题目、细则和一份学生答案<br/>逐条判通过或失败"]',
+    'C --> V',
+    'S --> V',
+    'V --> W["每份答案的奖励 = 通过项权重之和 / 总权重"]',
+    'W --> G["GRPO 根据同题 8 份答案的相对得分更新学生模型"]',
+    'G -. "更新后的学生继续生成答案" .-> S',
+  ];
+  const source = 'https://arxiv.org/abs/' + 'long-source-'.repeat(12);
+  const body = ['\uFEFF---', 'title: ROPD', 'created: 2026-12-08', 'arxiv_id: 00123',
+    'source: ' + source, 'tags: [黑盒蒸馏, rubric]', 'details: {setting: offline}',
+    'literal: "<strong>属性文本</strong>"', '---', '',
+    '# ROPD 正文', '', fence + 'mermaid', ...graph, fence, '',
+    fence + 'mermaid', 'flowchart LR', 'A[第一步] --> B[第二步] --> C[第三步] --> D[第四步] --> E[第五步] --> F[第六步]', fence, '',
+    fence + 'mermaid', 'flowchart TD', 'A -->', fence, '',
+    fence + 'mermaid', 'flowchart LR', 'A@{ img: "https://example.com/procat-diagram.png", label: "资源测试" } --> B',
+    fence, '', fence + 'sh', 'procat --help', fence, '', '正文结束'].join('\r\n');
+  const note = await call('notes', 'POST', {title: 'ROPD 图表样例', body});
+  const plain = await call('notes', 'POST', {title: '普通 Markdown 样例', body: '---\n普通分隔线\n\n# 正文'});
+  const page = await pageAt(390, 844, '/library');
+  const requests = [];
+  page.on('request', request => requests.push(request.url()));
+  const failed = [];
+  page.on('requestfailed', request => failed.push([request.url(), request.failure()?.errorText]));
+  try {
+    const open = title => page.getByRole('button', {name: title, exact: true}).click();
+    await open(plain.title);
+    await expect(page.locator('.markdown hr')).toBeVisible();
+    await expect(page.locator('.markdown-properties')).toHaveCount(0);
+    assert.ok(!requests.some(url => url.includes('mermaid-preview')));
+    await page.keyboard.press('Escape');
+
+    await open(note.title);
+    const drawer = page.getByRole('dialog', {name: '笔记详情'});
+    const properties = drawer.locator('.markdown-properties');
+    await expect(properties.locator('dt')).toHaveText(['title', 'created', 'arxiv_id', 'source', 'tags', 'details', 'literal']);
+    await expect(properties.locator('dd').nth(1)).toHaveText('2026-12-08');
+    await expect(properties.locator('dd').nth(2)).toHaveText('00123');
+    await expect(properties.locator('dd').nth(3)).toHaveText(source);
+    await expect(properties.locator('li')).toHaveText(['黑盒蒸馏', 'rubric']);
+    await expect(properties.locator('dd').nth(5)).toHaveText('{setting: offline}');
+    await expect(properties.locator('dd').nth(6)).toHaveText('<strong>属性文本</strong>');
+    await expect(properties.locator('strong')).toHaveCount(0);
+    await expect(drawer.locator('.markdown h1')).toHaveText('ROPD 正文');
+    const diagram = drawer.locator('.markdown-diagram img').first();
+    await expect(diagram).toBeVisible();
+    await expect.poll(() => diagram.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+    const svg = await diagram.evaluate(async img => {
+      const xml = new DOMParser().parseFromString(await (await fetch(img.src)).text(), 'image/svg+xml');
+      return [...xml.querySelectorAll('text')].map(text => [...text.querySelectorAll(':scope > tspan')].map(line => line.textContent));
+    });
+    const label = svg.find(lines => lines[0]?.startsWith('生成一套共享评分'));
+    const lineBreak = label?.findIndex(line => line.startsWith('4–12'));
+    assert.ok(lineBreak > 0, JSON.stringify(svg));
+    assert.equal(label.slice(0, lineBreak).join(''), '生成一套共享评分细则（Rubric）');
+    assert.equal(label.slice(lineBreak).join(' '), '4–12 条，每条权重 1–5');
+    const viewport = drawer.locator('.markdown-diagram').nth(1);
+    await expect.poll(() => viewport.evaluate(element => element.scrollWidth - element.clientWidth)).toBeGreaterThan(0);
+    assert.ok(await viewport.evaluate(element => {
+      element.scrollLeft = element.scrollWidth;
+      return element.scrollLeft > 0;
+    }));
+    await expect(drawer.locator('.markdown-diagram-error').first()).toHaveText('无法渲染 Mermaid 图表');
+    await expect(drawer.locator('pre').filter({hasText: 'A -->'})).toBeVisible();
+    await expect(drawer.locator('pre').filter({hasText: 'procat --help'})).toBeVisible();
+    await expect(drawer.getByText('正文结束')).toBeVisible();
+    const overflow = await drawer.locator('.dialog-work').evaluate(work => work.scrollWidth - work.clientWidth);
+    assert.equal(overflow, 0);
+    await expect.poll(() => failed).toContainEqual(['https://example.com/procat-diagram.png', 'csp']);
+
+    const actions = drawer.locator('.content-actions');
+    await actions.getByRole('button', {name: '编辑'}).click();
+    const editor = drawer.getByRole('textbox', {name: '内容'});
+    await expect(editor).toHaveValue(body.replaceAll('\r\n', '\n'));
+    const revised = body.replaceAll('\r\n', '\n').replace('# ROPD 正文', '# 更新后的正文');
+    await editor.fill(revised);
+    await actions.getByRole('button', {name: '预览'}).click();
+    await actions.getByRole('button', {name: '编辑'}).click();
+    await expect(editor).toHaveValue(revised);
+    await actions.getByRole('button', {name: '保存'}).click();
+    await open(note.title);
+    await expect(drawer.locator('.markdown h1')).toHaveText('更新后的正文');
+    await expect(diagram).toBeVisible();
+    assert.equal((await call('notes/' + note.id)).body, revised);
+    await page.keyboard.press('Escape');
+
+    const task = await createTask({title: '图表任务样例', description: revised});
+    await page.goto(url + '/tasks');
+    await open(task.title);
+    const taskDrawer = page.getByRole('dialog', {name: '任务详情'});
+    await expect(taskDrawer.locator('.markdown-properties')).toBeVisible();
+    await expect(taskDrawer.locator('.markdown-diagram img').first()).toBeVisible();
+    const taskActions = taskDrawer.locator('.content-actions');
+    await taskActions.getByRole('button', {name: '编辑'}).click();
+    const taskEditor = taskDrawer.getByRole('textbox', {name: '内容'});
+    await expect(taskEditor).toHaveValue(revised);
+    const invalid = '---\ntags: [\n---\n\n# 无效属性之后的正文';
+    await taskEditor.fill(invalid);
+    await taskActions.getByRole('button', {name: '预览'}).click();
+    await expect(taskDrawer.locator('.markdown-properties')).toHaveCount(0);
+    await expect(taskDrawer.locator('.markdown h1')).toHaveText('无效属性之后的正文');
+    await taskActions.getByRole('button', {name: '编辑'}).click();
+    await taskEditor.fill(revised.replace('更新后的正文', '任务保存后的正文'));
+    await taskActions.getByRole('button', {name: '保存'}).click();
+    await open(task.title);
+    await expect(taskDrawer.locator('.markdown h1')).toHaveText('任务保存后的正文');
+    await expect(taskDrawer.locator('.markdown-diagram img').first()).toBeVisible();
   } finally { await page.context().close(); }
 });
 
@@ -492,6 +665,9 @@ test('local prototype mirrors desktop and mobile interactions offline', {
     await page.goBack();
     await expect(page.getByRole('button', {name: '已完成', exact: true})).toHaveAttribute('aria-pressed', 'true');
     await page.getByRole('button', {name: '资料', exact: true}).click();
+    const entry = page.locator('.entry-row').filter({has: page.getByRole('button', {name: 'SDK 首版接口约定'})});
+    await expect(entry.locator('.entry-type')).toHaveText('笔记');
+    await expect(entry.locator('.entry-tag')).toHaveCount(2);
     await page.getByRole('button', {name: 'SDK 首版接口约定'}).click();
     const drawer = page.getByRole('dialog', {name: '笔记详情'});
     await expect(drawer.getByRole('heading', {name: '接口约定', exact: true})).toBeVisible();
