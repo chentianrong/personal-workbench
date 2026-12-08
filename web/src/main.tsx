@@ -7,8 +7,8 @@ import { SettingsView } from './settings';
 import './procat.css';
 
 const navigation = [
-  ['/', '首页', 'house'], ['/tasks', '独立任务', 'list-todo'], ['/projects', '项目', 'folder'],
-  ['/library', '知识库', 'library-big'], ['/archive', '归档', 'archive'], ['/settings', '设置', 'settings'],
+  ['/', '首页', 'house'], ['/projects', '项目', 'folder'], ['/tasks', '任务', 'list-todo'],
+  ['/archive', '归档', 'archive'], ['/library', '知识库', 'library-big'], ['/settings', '设置', 'settings'],
 ] as const;
 type Detail = {kind: Kind; id?: string; projectId?: string};
 type Visit = {index: number; scroll: number};
@@ -94,13 +94,14 @@ function TaskList({items, projects, today, open, toggle, showType, archiveFormat
   })}</div> : <Empty>暂无任务</Empty>;
 }
 
-function RecordRow({kind, title, caption, onClick, showType, archive, disclosure}: {
+function RecordRow({kind, title, caption, entryTags, onClick, showType, archive, disclosure}: {
   kind: Kind; title: string; caption?: string | null; onClick: () => void;
+  entryTags?: string[];
   showType?: boolean; archive?: {value: string | null; format: Intl.DateTimeFormat};
   disclosure?: {id: string; expanded: boolean; toggle: () => void};
 }) {
   const icon = {project: 'folder', note: 'file-text', bookmark: 'bookmark', task: 'list-todo', tag: 'flag'} as const;
-  return <article class="record-row">{disclosure
+  return <article class={entryTags ? 'record-row entry-row' : 'record-row'}>{disclosure
     ? <button type="button" class="icon-button project-disclosure" aria-expanded={disclosure.expanded}
         aria-controls={disclosure.id} aria-label={(disclosure.expanded ? '折叠 ' : '展开 ') + title} onClick={disclosure.toggle}>
         <Icon name="chevron-right"/>
@@ -108,7 +109,13 @@ function RecordRow({kind, title, caption, onClick, showType, archive, disclosure
     : <Icon name={icon[kind]}/>}
     <div class="row-body"><div class="task-title"><button type="button" class="row-title" onClick={onClick}>{title}</button>
       {showType && kind === 'project' && <TypeTag kind={kind}/>}
-    </div>{archive && <div class="meta"><ArchiveTime {...archive}/></div>}</div><span>{caption ?? labels[kind]}</span>
+    </div>{archive && <div class="meta"><ArchiveTime {...archive}/></div>}</div>
+    {entryTags ? <div class="entry-meta">
+      {entryTags.length > 0 && <div class="entry-tags">
+        {entryTags.slice(0, 5).map(name => <span class="entry-tag" key={name} title={name}>{name}</span>)}
+      </div>}
+      <span class="entry-type">{labels[kind]}</span>
+    </div> : <span>{caption ?? labels[kind]}</span>}
   </article>;
 }
 
@@ -344,7 +351,7 @@ function App() {
   }
   const entryRows = () => entries.length ? entries.map(item =>
     <RecordRow key={item.id} kind={item.kind} title={item.title}
-      caption={item.tag_ids.map(id => tags.find(tag => tag.id === id)?.name).filter(Boolean).join(' · ') || labels[item.kind]}
+      entryTags={item.tag_ids.flatMap(id => tags.find(tag => tag.id === id)?.name ?? [])}
       onClick={() => open({kind: item.kind, id: item.id})}/>) : <Empty>暂无资料</Empty>;
 
   function body() {
@@ -415,16 +422,17 @@ function App() {
   }
 
   return <><a class="skip" href="#content">跳到主内容</a><div class="app">
-    <aside class={'sidebar' + (menu ? ' open' : '')} id="sidebar" aria-label="工作台导航"><div id="nav">
+    <header class="topbar">
+      <button type="button" class="icon-button mobile-menu" aria-label={menu ? '关闭导航' : '打开导航'} aria-expanded={menu} aria-controls="main-nav"
+        onClick={() => setMenu(value => !value)}><Icon name={menu ? 'x' : 'menu'}/></button>
       <button class="brand" aria-label="ProCat 首页" onClick={() => navigate('/')}><img src="/brand/shixu-cat.svg" width="32" height="32" alt=""/><span>ProCat</span></button>
-      <nav class="nav-group">{navigation.map(([path, text, icon]) => <button key={path} class="nav-button"
+      <nav class={'nav-group' + (menu ? ' open' : '')} id="main-nav" aria-label="工作台导航">{navigation.map(([path, text, icon]) => <button key={path} class="nav-button"
         aria-current={path === current || (path === '/projects' && projectId) ? 'page' : undefined} onClick={() => navigate(path)}>
         <Icon name={icon}/><span>{text}</span>
       </button>)}</nav>
-    </div></aside>
-    <div class="workspace"><header class="topbar"><div class="top-start">
-      <button type="button" class="icon-button mobile-menu" aria-label={menu ? '关闭导航' : '打开导航'} aria-expanded={menu} aria-controls="sidebar"
-        onClick={() => setMenu(value => !value)}><Icon name={menu ? 'x' : 'menu'}/></button>
+      <button class="top-search" onClick={() => navigate('/search')} aria-label="搜索工作台" title="搜索工作台" aria-keyshortcuts="Control+K Meta+K"><Icon name="search"/><span>搜索工作台</span></button>
+    </header>
+    <div class="page-location">
       {(depth > 0 || projectId) && <IconButton className="page-back" icon="chevron-left" label="返回上一页" onClick={() => depth > 0 ? history.back() : navigate('/projects')}/>}
       <nav class="breadcrumb" aria-label="页面路径">
         {breadcrumbs.map(({label, path}, index) => {
@@ -443,7 +451,7 @@ function App() {
           </div>;
         })}
       </nav>
-    </div><button class="top-search" onClick={() => navigate('/search')} aria-label="搜索工作台" title="搜索工作台" aria-keyshortcuts="Control+K Meta+K"><Icon name="search"/><span>搜索工作台</span></button></header>
+    </div>
     <main class="content" id="content" tabIndex={-1}>
       <Heading title={title}>
         {(current === '/' || current === '/tasks') && newRecord('task')}
@@ -459,7 +467,7 @@ function App() {
       <ErrorLine error={baseline.error} retry={baseline.retry}/>
       <ErrorLine error={records.error} retry={records.retry}/>
       {(!baseline.data || !records.data) && !baseline.error && !records.error ? <p class="empty" role="status">加载中…</p> : body()}
-    </main></div>
+    </main>
   </div>
   {detail && <Editor key={detail.kind + (detail.id ?? '')} detail={detail} projects={projects} tags={tags}
     close={() => setDetail(undefined)} refresh={refresh} onProjectRemoved={() => { if (projectId) navigate('/projects'); }}/>}
